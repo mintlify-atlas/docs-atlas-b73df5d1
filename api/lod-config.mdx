@@ -1,0 +1,104 @@
+---
+title: "LOD Configuration"
+description: "FRealtimeMeshLODConfig controls when an LOD level is active and whether it is visible."
+---
+
+## Overview
+
+The Realtime Mesh Component supports up to eight LOD levels (indices 0–7). Each LOD has a `FRealtimeMeshLODConfig` that tells the engine at what screen percentage to switch to that level and whether the LOD should render at all.
+
+---
+
+## FRealtimeMeshLODConfig
+
+```cpp
+struct FRealtimeMeshLODConfig
+{
+    bool  bIsVisible;   // defaults to true
+    float ScreenSize;   // 0.0 to 1.0; defaults to 0.0
+};
+```
+
+### Constructor
+
+```cpp
+// Create an LOD config with a specific screen size threshold.
+// bIsVisible defaults to true.
+FRealtimeMeshLODConfig(float InScreenSize = 0.0f);
+```
+
+### Fields
+
+<ParamField path="body.ScreenSize" type="float" default="0.0">
+  Screen-space threshold below which UE switches to this LOD. Expressed as a fraction of screen height (0.0 = never active; 1.0 = always active). LOD 0 should typically have a value of `1.0`.
+</ParamField>
+
+<ParamField path="body.bIsVisible" type="bool" default="true">
+  When `false` the entire LOD is skipped during rendering (no sections are drawn).
+</ParamField>
+
+---
+
+## LOD index and quality
+
+| LOD index | Quality | Typical ScreenSize |
+|---|---|---|
+| 0 | Highest (full detail) | `1.0` |
+| 1 | High | `0.5` |
+| 2 | Medium | `0.25` |
+| 3 | Low | `0.125` |
+| 4+ | Very low | `0.0625` and below |
+
+UE selects the *highest-indexed* LOD whose `ScreenSize` is still greater than the current on-screen projected size of the mesh. LOD 0 is therefore used when the mesh occupies more than 50% of the screen (with the values above).
+
+<Note>
+UE's LOD selection algorithm compares `ScreenSize` against the mesh's projected screen radius, not its pixel count. A value of `0.5` corresponds to the mesh occupying roughly half the screen height.
+</Note>
+
+---
+
+## Setting LOD configs
+
+LOD configs are set when the LOD is created or updated on the mesh object:
+
+```cpp
+// Create LOD 0 with full-screen threshold
+RealtimeMesh->InitializeLODs(TArray<FRealtimeMeshLODConfig> {
+    FRealtimeMeshLODConfig(1.0f),   // LOD 0
+    FRealtimeMeshLODConfig(0.5f),   // LOD 1
+    FRealtimeMeshLODConfig(0.25f),  // LOD 2
+});
+
+// Update an existing LOD config
+FRealtimeMeshLODConfig UpdatedConfig(0.5f);
+UpdatedConfig.bIsVisible = false; // temporarily hide LOD 1
+RealtimeMesh->UpdateLODConfig(FRealtimeMeshLODKey(1), UpdatedConfig);
+```
+
+---
+
+## Hiding an LOD
+
+Setting `bIsVisible = false` is useful for debugging or for procedurally disabling certain quality levels:
+
+```cpp
+FRealtimeMeshLODConfig HiddenLOD(0.25f);
+HiddenLOD.bIsVisible = false;
+RealtimeMesh->UpdateLODConfig(FRealtimeMeshLODKey(2), HiddenLOD);
+```
+
+<Warning>
+Hiding LOD 0 (`bIsVisible = false`) when no other LOD is active will result in the mesh being invisible entirely. Make sure at least one LOD is visible.
+</Warning>
+
+---
+
+## Blueprint usage
+
+In Blueprints you can construct an `FRealtimeMeshLODConfig` using the standard `Make` node, or pass the values directly to the **Initialize LODs** function on the Realtime Mesh object.
+
+```
+[InitializeLODs] → LODs array:
+    index 0: ScreenSize=1.0, bIsVisible=true
+    index 1: ScreenSize=0.5, bIsVisible=true
+```

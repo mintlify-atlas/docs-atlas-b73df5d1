@@ -1,0 +1,242 @@
+---
+title: "Section Groups and Sections"
+description: "How RMC organizes geometry into section groups and sections, how keys identify each node, and how poly groups allow a single buffer to drive multiple material sections."
+---
+
+Within each LOD, geometry is organized into a two-level structure: **section groups** contain the raw buffers, and **sections** describe how to render subsets of those buffers.
+
+## Hierarchy recap
+
+```
+FRealtimeMeshLOD  (LOD 0, 1, … 7)
+└── FRealtimeMeshSectionGroup  (named)
+    ├── vertex & index streams  (the actual geometry data)
+    └── FRealtimeMeshSection  (named, or poly-group-derived)
+        ├── stream range  (which vertices/indices to render)
+        ├── material slot index
+        └── visibility / shadow flags
+```
+
+## Keys
+
+Every node is addressed by a typed key. Keys are value types that embed their parent context, so you never need to track the LOD index separately once you have a section key.
+
+### FRealtimeMeshSectionGroupKey
+
+Encodes an LOD index and a group name:
+
+```cpp
+// Create by LOD key + name
+FRealtimeMeshSectionGroupKey GroupKey =
+    FRealtimeMeshSectionGroupKey::Create(0, FName("Body"));
+
+// Create by LOD key + integer ID (generates "Group_N" name)
+FRealtimeMeshSectionGroupKey GroupKey =
+    FRealtimeMeshSectionGroupKey::Create(0, 0);
+
+// Create with an auto-generated unique name
+FRealtimeMeshSectionGroupKey GroupKey =
+    FRealtimeMeshSectionGroupKey::CreateUnique(LODKey);
+```
+
+### FRealtimeMeshSectionKey
+
+Encodes a section group key and a section name:
+
+```cpp
+// Create by section group key + name
+FRealtimeMeshSectionKey SectionKey =
+    FRealtimeMeshSectionKey::Create(GroupKey, FName("Front"));
+
+// Create by section group key + integer ID (generates "Section_N" name)
+FRealtimeMeshSectionKey SectionKey =
+    FRealtimeMeshSectionKey::Create(GroupKey, 0);
+
+// Create a poly-group-derived section key
+FRealtimeMeshSectionKey PolyGroupKey =
+    FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+```
+
+A section key implicitly converts to its parent section group key, which in turn implicitly converts to the LOD key. This lets you pass a `FRealtimeMeshSectionKey` anywhere a `FRealtimeMeshLODKey` is expected.
+
+```cpp
+bool bSameGroup = SectionKey.IsPartOf(GroupKey);  // true if section belongs to this group
+bool bSameGroup = SectionKey.IsPolyGroupKey();    // true if created via CreateForPolyGroup
+```
+
+## Section groups
+
+A section group is the buffer owner. It stores a `FRealtimeMeshStreamSet` on the CPU side and uploads it to the GPU as a vertex factory and index buffers.
+
+### Draw type
+
+`FRealtimeMeshSectionGroupConfig` controls one important property: `DrawType`.
+
+```cpp
+enum class ERealtimeMeshSectionDrawType : uint8
+{
+    Static,   // Lower overhead; proxy recreation required on data change
+    Dynamic,  // Higher overhead; supports in-place data updates without proxy recreation
+};
+```
+
+Use `Static` for geometry that rarely changes. Use `Dynamic` for geometry that updates every frame or frequently.
+
+### Creating a section group
+
+```cpp
+// Create with stream data in one call
+RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet);
+
+// Create empty, then populate later
+RealtimeMesh->CreateSectionGroup(GroupKey);
+```
+
+### Updating stream data
+
+```cpp
+RealtimeMesh->UpdateSectionGroup(GroupKey, NewStreamSet);
+
+// In-place edit — avoids a full re-upload if only some streams changed
+RealtimeMesh->EditMeshInPlace(GroupKey,
+    [](FRealtimeMeshStreamSet& Streams) -> TSet<FRealtimeMeshStreamKey>
+    {
+        // Modify streams here
+        // Return the set of keys that were changed
+        return { FRealtimeMeshStreams::Position };
+    });
+```
+
+## Sections
+
+A section does not own any geometry. It references a range within the parent section group's buffers and carries render configuration.
+
+### FRealtimeMeshSectionConfig
+
+```cpp
+struct FRealtimeMeshSectionConfig
+{
+    int32 MaterialSlot;       // Which material slot to use for this section
+    bool  bIsVisible;         // Whether to render this section
+    bool  bCastsShadow;       // Whether this section casts shadows
+    bool  bIsMainPassRenderable; // Whether this section renders in the main pass
+    bool  bForceOpaque;       // Force opaque rendering
+};
+```
+
+### Creating a section manually
+
+You can explicitly create a section that maps to a specific range of the parent buffers:
+
+```cpp
+FRealtimeMeshStreamRange Range(/* vertex start, vertex count, index start, index count */);
+RealtimeMesh->CreateSection(SectionKey, FRealtimeMeshSectionConfig(0), Range,
+    /* bShouldCreateCollision = */ false);
+```
+
+### Updating section configuration
+
+```cpp
+RealtimeMesh->UpdateSectionConfig(SectionKey, FRealtimeMeshSectionConfig(1),
+    /* bShouldCreateCollision = */ false);
+
+RealtimeMesh->SetSectionVisibility(SectionKey, false);
+RealtimeMesh->SetSectionCastShadow(SectionKey, true);
+```
+
+## Poly groups
+
+Poly groups are the most common way to get multiple sections from a single set of buffers. Instead of splitting your geometry into separate vertex/index buffers, you tag each triangle with an integer group index. RMC then automatically creates one section per unique group index.
+
+The poly group index is stored in the `PolyGroups` index stream (one `uint16` per triangle):
+
+```
+Triangle 0  → poly group 0  → Section "Section_PolyGroup0"
+Triangle 1  → poly group 0  → Section "Section_PolyGroup0"
+Triangle 2  → poly group 1  → Section "Section_PolyGroup1"
+```
+
+### Enabling poly groups and building the data
+
+```cpp
+FRealtimeMeshStreamSet StreamSet;
+TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+Builder.EnablePolyGroups();
+
+// The last argument to AddTriangle is the poly group index
+Builder.AddTriangle(V0, V1, V2, 0);  // group 0
+Builder.AddTriangle(V2, V1, V0, 1);  // group 1
+```
+
+### Section keys for poly groups
+
+```cpp
+const FRealtimeMeshSectionKey PG0Key = FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+const FRealtimeMeshSectionKey PG1Key = FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 1);
+
+// After CreateSectionGroup these sections already exist; configure their materials
+RealtimeMesh->UpdateSectionConfig(PG0Key, FRealtimeMeshSectionConfig(0));
+RealtimeMesh->UpdateSectionConfig(PG1Key, FRealtimeMeshSectionConfig(1));
+```
+
+### Auto-creation of poly group sections
+
+When `bShouldAutoCreateSectionsForPolyGroups` is `true` (the default) on the section group, RMC scans the `PolyGroups` stream after you call `CreateSectionGroup` and automatically creates one section per unique poly group index found.
+
+```cpp
+// Disable automatic section creation if you want to manage sections yourself
+RealtimeMesh->SetShouldAutoCreateSectionsForPolyGroups(GroupKey, false);
+```
+
+<Note>
+Poly group section keys use an internal naming convention (`Section_PolyGroup<N>`). Always use `FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, N)` to construct these keys rather than constructing them manually.
+</Note>
+
+## Complete example
+
+This is taken from the `RealtimeMeshBasic` example:
+
+```cpp
+FRealtimeMeshStreamSet StreamSet;
+TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+Builder.EnableTangents();
+Builder.EnableTexCoords();
+Builder.EnableColors();
+Builder.EnablePolyGroups();
+
+int32 V0 = Builder.AddVertex(FVector3f(-50.0f, 0.0f, 0.0f))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Red)
+    .SetTexCoord(FVector2f(0.0f, 0.0f));
+
+int32 V1 = Builder.AddVertex(FVector3f(0.0f, 0.0f, 100.0f))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Green)
+    .SetTexCoord(FVector2f(0.5f, 1.0f));
+
+int32 V2 = Builder.AddVertex(FVector3f(50.0f, 0.0f, 0.0f))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Blue)
+    .SetTexCoord(FVector2f(1.0f, 0.0f));
+
+Builder.AddTriangle(V0, V1, V2, 0);  // poly group 0
+Builder.AddTriangle(V2, V1, V0, 1);  // poly group 1
+
+RealtimeMesh->SetupMaterialSlot(0, "PrimaryMaterial");
+RealtimeMesh->SetupMaterialSlot(1, "SecondaryMaterial");
+
+const FRealtimeMeshSectionGroupKey GroupKey =
+    FRealtimeMeshSectionGroupKey::Create(0, FName("TestTriangle"));
+
+const FRealtimeMeshSectionKey PG0Key =
+    FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+const FRealtimeMeshSectionKey PG1Key =
+    FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 1);
+
+// This creates the section group and auto-creates PG0 and PG1 sections
+RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet);
+
+// Assign materials
+RealtimeMesh->UpdateSectionConfig(PG0Key, FRealtimeMeshSectionConfig(0));
+RealtimeMesh->UpdateSectionConfig(PG1Key, FRealtimeMeshSectionConfig(1));
+```

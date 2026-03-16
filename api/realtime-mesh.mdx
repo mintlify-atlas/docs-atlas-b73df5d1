@@ -1,0 +1,334 @@
+---
+title: "URealtimeMesh"
+description: "Abstract base class for all Realtime Mesh objects. Manages LODs, material slots, collision, and rendering events."
+---
+
+`URealtimeMesh` is the abstract base object that stores mesh data and drives rendering and collision. You never instantiate this class directly — use a concrete subclass such as [`URealtimeMeshSimple`](/api/realtime-mesh-simple).
+
+```cpp
+UCLASS(BlueprintType, Blueprintable, Abstract, ClassGroup = Rendering)
+class REALTIMEMESHCOMPONENT_API URealtimeMesh : public UObject
+```
+
+<Note>
+  `URealtimeMesh` supports networking (`IsSupportedForNetworking()` returns `true`) and can be replicated as a property on a replicated `URealtimeMeshComponent`.
+</Note>
+
+## Events
+
+`URealtimeMesh` exposes three multicast events that `URealtimeMeshComponent` (and your own code) can subscribe to.
+
+| Event accessor | Signature | Fired when |
+|---|---|---|
+| `OnBoundsChanged()` | `FBoundsChangedEvent&` | The local bounds of the mesh change. |
+| `OnRenderDataChanged()` | `FRenderDataChangedEvent&` | Render data changes; carries a `bool bShouldProxyRecreate`. |
+| `OnCollisionBodyUpdated()` | `FCollisionBodyUpdated&` | A new `UBodySetup` has been cooked and applied. |
+
+```cpp
+// Subscribe in C++
+Mesh->OnBoundsChanged().AddUObject(this, &UMyClass::HandleBoundsChanged);
+```
+
+## LOD management
+
+### AddLOD
+
+Appends a new level of detail and returns its key.
+
+```cpp
+FRealtimeMeshLODKey AddLOD(const FRealtimeMeshLODConfig& Config);
+```
+
+<ParamField path="Config" type="FRealtimeMeshLODConfig" required>
+  Configuration for the new LOD, including screen-size threshold and other LOD settings.
+</ParamField>
+
+<ResponseField name="return" type="FRealtimeMeshLODKey">
+  The key that uniquely identifies the new LOD. Pass this key to other LOD methods.
+</ResponseField>
+
+### UpdateLODConfig
+
+Updates the configuration of an existing LOD in place.
+
+```cpp
+void UpdateLODConfig(
+    FRealtimeMeshLODKey LODKey,
+    const FRealtimeMeshLODConfig& Config
+);
+```
+
+<ParamField path="LODKey" type="FRealtimeMeshLODKey" required>
+  Key of the LOD to update.
+</ParamField>
+
+<ParamField path="Config" type="FRealtimeMeshLODConfig" required>
+  New configuration to apply.
+</ParamField>
+
+### RemoveTrailingLOD
+
+Removes the highest-index LOD (the last one added). Use this to reduce the LOD count at runtime.
+
+```cpp
+void RemoveTrailingLOD();
+```
+
+<Warning>
+  You cannot remove LOD 0. The mesh must always have at least one LOD.
+</Warning>
+
+## Material slots
+
+### SetupMaterialSlot
+
+Registers or updates a material slot at the given index.
+
+```cpp
+void SetupMaterialSlot(
+    int32 MaterialSlot,
+    FName SlotName,
+    UMaterialInterface* InMaterial = nullptr
+);
+```
+
+<ParamField path="MaterialSlot" type="int32" required>
+  Zero-based slot index. If the index does not exist it is created; if it already exists it is updated.
+</ParamField>
+
+<ParamField path="SlotName" type="FName" required>
+  Human-readable name for the slot (e.g. `"Body"`, `"Trim"`). Used with `GetMaterialIndex`.
+</ParamField>
+
+<ParamField path="InMaterial" type="UMaterialInterface*" default="nullptr">
+  Optional default material to assign. Pass `nullptr` to leave it unset.
+</ParamField>
+
+### GetMaterialSlot
+
+Returns the `FRealtimeMeshMaterialSlot` struct at the given index.
+
+```cpp
+FRealtimeMeshMaterialSlot GetMaterialSlot(int32 SlotIndex) const;
+```
+
+<ParamField path="SlotIndex" type="int32" required>
+  Zero-based slot index.
+</ParamField>
+
+<ResponseField name="return" type="FRealtimeMeshMaterialSlot">
+  The material slot struct containing the slot name and material reference.
+</ResponseField>
+
+### GetMaterialSlots
+
+Returns all material slots as an array.
+
+```cpp
+TArray<FRealtimeMeshMaterialSlot> GetMaterialSlots() const;
+```
+
+<ResponseField name="return" type="TArray<FRealtimeMeshMaterialSlot>">
+  All configured material slots in index order.
+</ResponseField>
+
+### GetMaterialIndex
+
+Looks up the slot index by name.
+
+```cpp
+int32 GetMaterialIndex(FName MaterialSlotName) const;
+```
+
+<ParamField path="MaterialSlotName" type="FName" required>
+  The slot name to search for.
+</ParamField>
+
+<ResponseField name="return" type="int32">
+  The slot index, or `INDEX_NONE` (`-1`) if no slot with that name exists.
+</ResponseField>
+
+### GetMaterialSlotName
+
+Returns the name of the slot at the given index.
+
+```cpp
+FName GetMaterialSlotName(int32 Index) const;
+```
+
+<ParamField path="Index" type="int32" required>
+  Zero-based slot index.
+</ParamField>
+
+<ResponseField name="return" type="FName">
+  The slot name, or `NAME_None` if the index is out of range.
+</ResponseField>
+
+### GetNumMaterials
+
+Returns the total number of registered material slots.
+
+```cpp
+int32 GetNumMaterials() const;
+```
+
+<ResponseField name="return" type="int32">
+  Number of material slots.
+</ResponseField>
+
+### GetMaterialSlotNames
+
+Returns the names of all registered material slots.
+
+```cpp
+TArray<FName> GetMaterialSlotNames() const;
+```
+
+<ResponseField name="return" type="TArray<FName>">
+  Array of slot names in index order.
+</ResponseField>
+
+### IsMaterialSlotNameValid
+
+Checks whether a material slot with the given name exists.
+
+```cpp
+bool IsMaterialSlotNameValid(FName MaterialSlotName) const;
+```
+
+<ParamField path="MaterialSlotName" type="FName" required>
+  The name to check.
+</ParamField>
+
+<ResponseField name="return" type="bool">
+  `true` if a slot with that name is registered.
+</ResponseField>
+
+### GetMaterial
+
+Returns the material assigned to a slot.
+
+```cpp
+UMaterialInterface* GetMaterial(int32 SlotIndex) const;
+```
+
+<ParamField path="SlotIndex" type="int32" required>
+  Zero-based slot index.
+</ParamField>
+
+<ResponseField name="return" type="UMaterialInterface*">
+  The assigned material, or `nullptr` if none is set or the index is invalid.
+</ResponseField>
+
+## Bounds
+
+### GetLocalBounds
+
+Returns the axis-aligned bounding sphere of the mesh in local space.
+
+```cpp
+virtual FBoxSphereBounds GetLocalBounds() const;
+```
+
+<ResponseField name="return" type="FBoxSphereBounds">
+  The local-space bounds encompassing all rendered geometry.
+</ResponseField>
+
+## Physics
+
+### GetBodySetup
+
+Returns the `UBodySetup` used for this mesh's physics collision. This is updated asynchronously whenever collision geometry changes.
+
+```cpp
+UBodySetup* GetBodySetup() const;
+```
+
+<ResponseField name="return" type="UBodySetup*">
+  The current physics body setup, or `nullptr` if no collision has been cooked yet.
+</ResponseField>
+
+## Texture coordinate utilities
+
+### CalcTexCoordAtLocation
+
+Calculates the UV coordinate at a given body-space location on a specific face.
+
+```cpp
+bool CalcTexCoordAtLocation(
+    const FVector& BodySpaceLocation,
+    int32 ElementIndex,
+    int32 FaceIndex,
+    int32 UVChannel,
+    FVector2D& UV
+) const;
+```
+
+<ParamField path="BodySpaceLocation" type="FVector" required>
+  The position in component local space.
+</ParamField>
+
+<ParamField path="ElementIndex" type="int32" required>
+  Material element index of the face.
+</ParamField>
+
+<ParamField path="FaceIndex" type="int32" required>
+  Index of the triangle to query.
+</ParamField>
+
+<ParamField path="UVChannel" type="int32" required>
+  UV channel index.
+</ParamField>
+
+<ParamField path="UV" type="FVector2D&" required>
+  Output parameter — receives the interpolated UV coordinate.
+</ParamField>
+
+<ResponseField name="return" type="bool">
+  `true` if the UV was successfully calculated.
+</ResponseField>
+
+## Mesh generation event
+
+### OnGenerateMesh
+
+BlueprintImplementableEvent fired when a mesh generation pass is requested for this mesh object. Implement this in a Blueprint subclass of `URealtimeMesh` to build geometry on demand.
+
+```cpp
+UFUNCTION(BlueprintCallable, BlueprintImplementableEvent,
+    Category = "Components|RealtimeMesh|Events")
+void OnGenerateMesh(URealtimeMesh* TargetMesh);
+```
+
+<ParamField path="TargetMesh" type="URealtimeMesh*">
+  The mesh object requesting generation (usually `this`).
+</ParamField>
+
+## Serialization
+
+### ShouldSerializeMeshData / SetShouldSerializeMeshData
+
+Controls whether mesh data is included when the asset is saved in the editor or packaged.
+
+```cpp
+bool ShouldSerializeMeshData() const;
+void SetShouldSerializeMeshData(bool bNewShouldSerializeMeshData);
+```
+
+<ParamField path="bNewShouldSerializeMeshData" type="bool">
+  Pass `true` to persist mesh data with the asset, `false` to skip it (useful for runtime-only meshes).
+</ParamField>
+
+## Reset
+
+### Reset
+
+Clears all mesh data, LODs, material slots, and collision from this mesh object.
+
+```cpp
+virtual void Reset();
+```
+
+<Warning>
+  `Reset` removes all LODs including LOD 0. After calling `Reset` you must add at least one LOD before populating geometry.
+</Warning>

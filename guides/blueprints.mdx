@@ -1,0 +1,153 @@
+---
+title: "Using Blueprints"
+description: "Build procedural meshes entirely in Blueprints by subclassing ARealtimeMeshActor and using the URealtimeMeshLocalBuilder API."
+---
+
+All core RMC functionality is exposed to Blueprints. No C++ is required to create procedural geometry at runtime.
+
+## Overview of the Blueprint API
+
+| C++ type | Blueprint role |
+|---|---|
+| `ARealtimeMeshActor` | Base actor class — subclass this in Blueprint |
+| `URealtimeMeshLocalBuilder` | High-level mesh builder (vertices + triangles) |
+| `URealtimeMeshStreamSet` | Container for raw stream data |
+| `URealtimeMeshStream` | A single typed data stream |
+| `ERealtimeMeshSimpleStreamConfig` | Enum controlling tangent/UV precision |
+| `FRealtimeMeshBasicVertex` | Struct holding all per-vertex data |
+
+## ERealtimeMeshSimpleStreamConfig
+
+Many builder functions accept this enum to control precision:
+
+| Value | Meaning |
+|---|---|
+| `None` | Stream is not created |
+| `Normal` | Compact storage — `FPackedNormal` for tangents, `FVector2DHalf` for UVs |
+| `HighPrecision` | Full-precision storage — `FRealtimeMeshTangentsHighPrecision`, `FVector2f` |
+
+## FRealtimeMeshBasicVertex
+
+This struct provides a flat representation of all per-vertex data accepted by the Blueprint builder:
+
+```
+Position  (FVector)
+Normal    (FVector)
+Tangent   (FVector)
+Binormal  (FVector)
+Color     (FLinearColor)
+UV0–UV3   (FVector2D)
+```
+
+Fill this struct and pass it to **Add Vertex** on a `URealtimeMeshLocalBuilder`.
+
+<Steps>
+
+<Step title="Create a Blueprint subclass of ARealtimeMeshActor">
+
+In the Content Browser, create a new Blueprint class. In the class picker, search for and select `RealtimeMeshActor` as the parent class.
+
+This gives you a `RealtimeMeshComponent` as the root component and access to the `OnGenerateMesh` event.
+
+</Step>
+
+<Step title="Override the OnGenerateMesh event">
+
+Open the Blueprint Event Graph. Right-click and add the `Event On Generate Mesh` node (Blueprint native event from `ARealtimeMeshActor`). All mesh generation logic goes in this event's execution chain.
+
+The actor calls `OnGenerateMesh` after construction and whenever the mesh needs to be rebuilt. If `bResetOnRebuild` is `true` (the default), the component is cleared before this event fires.
+
+<Note>
+Place mesh-building logic in `OnGenerateMesh` rather than the Construction Script. The `ARealtimeMeshActor` defers execution through the `UEditorGeometryGenerationSubsystem`, which prevents unnecessary rebuilds while dragging the actor in the viewport.
+</Note>
+
+</Step>
+
+<Step title="Create a mesh builder">
+
+Call **Make Mesh Builder** from the actor. This function is available on `ARealtimeMeshActor` and returns a `URealtimeMeshLocalBuilder` already connected to an internal `URealtimeMeshStreamSet`.
+
+The function signature:
+
+```
+MakeMeshBuilder(
+    WantedTangents       : ERealtimeMeshSimpleStreamConfig = Normal
+    WantedTexCoords      : ERealtimeMeshSimpleStreamConfig = Normal
+    bWants32BitIndices   : bool                           = false
+    WantedPolyGroupType  : ERealtimeMeshSimpleStreamConfig = None
+    bWantsColors         : bool                           = true
+    WantedTexCoordChannels : int32                        = 1
+    bKeepExistingData    : bool                           = true
+) -> URealtimeMeshLocalBuilder
+```
+
+For most cases the defaults work well. Increase `WantedTexCoordChannels` for lightmap UVs, or set `WantedPolyGroupType` to `Normal` if you need multiple material sections.
+
+</Step>
+
+<Step title="Add vertices and triangles">
+
+On the `URealtimeMeshLocalBuilder` reference returned above:
+
+1. Call **Add Vertex**, passing an `FRealtimeMeshBasicVertex` struct. The node outputs the new vertex index (`int32`).
+2. Repeat for each vertex.
+3. Call **Add Triangle**, providing three vertex indices and an optional `PolyGroupIndex`.
+
+The `FRealtimeMeshBasicVertex` struct pins are:
+- `Position` — world-space (or local-space) position.
+- `Normal`, `Tangent`, `Binormal` — surface orientation vectors.
+- `Color` — linear color; alpha is preserved.
+- `UV0`–`UV3` — texture coordinates per channel.
+
+<Tip>
+You can also use **Edit Vertex** to update an existing vertex by index without rebuilding the whole mesh. Only the channels you enable via boolean flags are written.
+</Tip>
+
+</Step>
+
+<Step title="Set up material slots">
+
+Get the `RealtimeMeshComponent` from the actor and then **Get Realtime Mesh** to obtain the `URealtimeMeshSimple` reference. Call **Setup Material Slot** with a slot index and a name.
+
+The material assigned to the component's mesh in the Details panel maps to these slot indices.
+
+</Step>
+
+<Step title="Create the section group">
+
+Call **Create Section Group** on the `URealtimeMeshSimple` reference. Pass:
+
+- A `FRealtimeMeshSectionGroupKey` — create one with **Make Section Group Key** using your LOD index and a name.
+- The `URealtimeMeshStreamSet` — pass the builder itself (it is a `URealtimeMeshStreamSet` subclass).
+- An `OnComplete` delegate — the Blueprint completion callback fired when the render proxy finishes uploading.
+
+<Note>
+All modifying Blueprint functions on `URealtimeMeshSimple` (`CreateSectionGroup`, `UpdateSectionGroup`, `UpdateSectionConfig`, etc.) are asynchronous. They accept an `OnComplete` delegate and do not return the future directly.
+</Note>
+
+</Step>
+
+<Step title="Configure sections">
+
+After the `OnComplete` delegate fires, call **Update Section Config** to assign a material slot to each section:
+
+- Create a `FRealtimeMeshSectionKey` with **Make Section Key For Poly Group** (or a direct section key).
+- Create a `FRealtimeMeshSectionConfig` struct and set the `MaterialSlot` integer.
+- Call **Update Section Config**, passing the key, config, whether to create collision, and an `OnComplete` delegate.
+
+</Step>
+
+</Steps>
+
+## Helper functions on ARealtimeMeshActor
+
+| Function | Purpose |
+|---|---|
+| `MakeMeshBuilder(...)` | Create a `URealtimeMeshLocalBuilder` with configured streams |
+| `MakeStreamSet()` | Create a bare `URealtimeMeshStreamSet` for manual stream management |
+| `MakeStream(key, type, numElements)` | Create a single typed `URealtimeMeshStream` |
+| `GetRealtimeMeshComponent()` | Access the `URealtimeMeshComponent` |
+
+## Object pooling
+
+For meshes that rebuild frequently, use `URealtimeMeshStreamPool` to reuse `URealtimeMeshStream`, `URealtimeMeshStreamSet`, and `URealtimeMeshLocalBuilder` objects rather than allocating new ones each tick. The pool exposes `RequestMeshBuilder` / `ReturnMeshBuilder` and equivalent pairs for streams and stream sets.

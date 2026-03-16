@@ -1,0 +1,203 @@
+---
+title: "Direct Stream Manipulation"
+description: "Directly read and modify mesh stream buffers in place without a full re-upload, enabling high-frequency updates with minimal GPU overhead."
+---
+
+The standard builder workflow (`TRealtimeMeshBuilderLocal`) constructs a fresh `FRealtimeMeshStreamSet` and uploads it to the GPU in one shot. For meshes that change every frame — cloth, water surfaces, morph targets — that means allocating, filling, and uploading the same buffers repeatedly.
+
+**Direct stream manipulation** bypasses the builder. Instead of replacing the stream set, you reach inside the one that is already stored in the section group and either read it with `ProcessMesh()` or mutate it in place with `EditMeshInPlace()`. Only the streams you mark dirty are re-uploaded.
+
+## When to use direct manipulation
+
+<Tip>
+Prefer direct stream manipulation when your mesh topology (index count, vertex count, stream layout) stays fixed but attribute data — positions, colors, UVs — changes every tick. Typical examples are per-frame vertex animation, dynamic LOD blending, and streaming terrain updates.
+</Tip>
+
+Use the builder approach when:
+- You are creating a section group for the first time.
+- The vertex or index count changes between updates.
+- The stream layout itself changes (e.g. adding/removing a color stream).
+
+## Setting up the initial mesh
+
+Before you can use `ProcessMesh` or `EditMeshInPlace`, the section group must already exist. The example in `RealtimeMeshDirect.cpp` creates a triangle with the builder first, then uses the section group key to reference it later:
+
+```cpp
+// From RealtimeMeshDirect.cpp — OnConstruction()
+URealtimeMeshSimple* RealtimeMesh = RealtimeMeshComponent->InitializeRealtimeMesh<URealtimeMeshSimple>();
+
+RealtimeMesh::FRealtimeMeshStreamSet StreamSet;
+RealtimeMesh::TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+
+Builder.EnableTangents();
+Builder.EnableTexCoords();
+Builder.EnableColors();
+Builder.EnablePolyGroups();
+
+int32 V0 = Builder.AddVertex(FVector3f(-50.0f, 0.0f, 0.0f))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 1.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Red)
+    .SetTexCoord(FVector2f(0.0f, 0.0f));
+
+int32 V1 = Builder.AddVertex(FVector3f(0.0f, 0.0f, 100.0f))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 1.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Green)
+    .SetTexCoord(FVector2f(0.5f, 1.0f));
+
+int32 V2 = Builder.AddVertex(FVector3f(50.0, 0.0, 0.0))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 1.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Blue)
+    .SetTexCoord(FVector2f(1.0f, 0.0f));
+
+Builder.AddTriangle(V0, V1, V2, 0);
+Builder.AddTriangle(V2, V1, V0, 1);
+
+RealtimeMesh->SetupMaterialSlot(0, "PrimaryMaterial");
+RealtimeMesh->SetupMaterialSlot(1, "SecondaryMaterial");
+
+const FRealtimeMeshSectionGroupKey GroupKey =
+    FRealtimeMeshSectionGroupKey::Create(0, FName("TestTriangle"));
+
+RealtimeMesh->CreateSectionGroup(
+    GroupKey, StreamSet,
+    FRealtimeMeshSectionGroupConfig(ERealtimeMeshSectionDrawType::Static));
+
+RealtimeMesh->UpdateSectionConfig(
+    FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0),
+    FRealtimeMeshSectionConfig(0));
+RealtimeMesh->UpdateSectionConfig(
+    FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 1),
+    FRealtimeMeshSectionConfig(1));
+```
+
+Store `GroupKey` as a member variable so later per-frame code can reference it.
+
+## ProcessMesh — read-only access
+
+`ProcessMesh` acquires a read lock on the section group's stream set and invokes your callback while that lock is held. The signature on `URealtimeMeshSimple` is:
+
+```cpp
+void ProcessMesh(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey,
+    const TFunctionRef<void(const RealtimeMesh::FRealtimeMeshStreamSet&)>& ProcessFunc) const;
+```
+
+Inside the callback you have safe, read-only access to all streams:
+
+```cpp
+RealtimeMesh->ProcessMesh(GroupKey, [](const RealtimeMesh::FRealtimeMeshStreamSet& Streams)
+{
+    // Read position data without copying the whole buffer
+    if (const RealtimeMesh::FRealtimeMeshStream* PositionStream =
+            Streams.Find(RealtimeMesh::FRealtimeMeshStreams::Position))
+    {
+        TConstArrayView<FVector3f> Positions =
+            PositionStream->GetArrayView<FVector3f>();
+
+        for (const FVector3f& Pos : Positions)
+        {
+            // inspect each vertex position
+        }
+    }
+});
+```
+
+<Warning>
+`ProcessMesh` holds a **read lock** for the entire duration of the callback. Do not call any RMC write functions (like `EditMeshInPlace`, `CreateSectionGroup`, or `UpdateSectionGroup`) from inside the callback — doing so will deadlock. Keep the callback short and avoid any blocking operations.
+</Warning>
+
+## EditMeshInPlace — in-place modification
+
+`EditMeshInPlace` acquires a write lock and gives your callback a mutable reference to the stream set. Your callback must return a `TSet<FRealtimeMeshStreamKey>` listing every stream whose data you changed. RMC uses this set to upload only those buffers to the GPU:
+
+```cpp
+TFuture<ERealtimeMeshProxyUpdateStatus> EditMeshInPlace(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey,
+    const TFunctionRef<TSet<FRealtimeMeshStreamKey>(
+        RealtimeMesh::FRealtimeMeshStreamSet&)>& EditFunc);
+```
+
+Example — animating vertex colors every tick:
+
+```cpp
+RealtimeMesh->EditMeshInPlace(GroupKey,
+    [](RealtimeMesh::FRealtimeMeshStreamSet& Streams) -> TSet<FRealtimeMeshStreamKey>
+    {
+        TSet<FRealtimeMeshStreamKey> DirtyStreams;
+
+        RealtimeMesh::FRealtimeMeshStream* ColorStream =
+            Streams.Find(RealtimeMesh::FRealtimeMeshStreams::Color);
+
+        if (ColorStream)
+        {
+            TArrayView<FColor> Colors = ColorStream->GetArrayView<FColor>();
+            for (FColor& Color : Colors)
+            {
+                Color.R = FMath::RandRange(0, 255);
+            }
+            DirtyStreams.Add(RealtimeMesh::FRealtimeMeshStreams::Color);
+        }
+
+        return DirtyStreams;
+    });
+```
+
+Only the `Color` stream is re-uploaded. Position, tangent, UV, and index data remain on the GPU untouched.
+
+## FRealtimeMeshStreamSet operations
+
+`FRealtimeMeshStreamSet` is the container holding all per-group buffers. Key methods available during both read and edit callbacks:
+
+| Method | Description |
+|--------|-------------|
+| `Find(StreamKey)` | Returns a pointer to the stream, or `nullptr` if absent. |
+| `FindChecked(StreamKey)` | Returns a reference; asserts if the stream is missing. |
+| `Contains(StreamKey)` | Returns `true` if the stream exists. |
+| `AddStream(StreamKey, Layout)` | Creates or replaces a stream with the given buffer layout. |
+| `Remove(StreamKey)` | Removes a stream from the set. |
+| `ForEach(Func)` | Iterates over all streams. |
+
+Well-known stream keys are defined as `FRealtimeMeshStreamKey` constants on `FRealtimeMeshStreams`:
+
+```cpp
+RealtimeMesh::FRealtimeMeshStreams::Position   // vertex positions
+RealtimeMesh::FRealtimeMeshStreams::Tangents    // packed normals/tangents
+RealtimeMesh::FRealtimeMeshStreams::TexCoords   // texture coordinates
+RealtimeMesh::FRealtimeMeshStreams::Color       // vertex colors
+RealtimeMesh::FRealtimeMeshStreams::Triangles   // index buffer
+```
+
+## Accessing raw stream data
+
+Once you have a `FRealtimeMeshStream` pointer, several typed accessors are available:
+
+```cpp
+// Typed array view — fastest when your C++ type matches the buffer layout exactly
+TArrayView<FVector3f> Positions = Stream->GetArrayView<FVector3f>();
+
+// Raw byte access at a specific vertex index
+uint8* RawData = Stream->GetDataRawAtVertex(VertexIndex);
+
+// Typed pointer at a specific vertex
+FVector3f* PosPtr = Stream->GetDataAtVertex<FVector3f>(VertexIndex);
+
+// Append new elements (write path only)
+Stream->Append(TArrayView<FVector3f>(NewPositions));
+```
+
+## Streaming large dynamic meshes
+
+<Steps>
+  <Step title="Create the section group once with the full buffer layout">
+    Allocate all streams at their maximum size during initialization so no re-allocation occurs at runtime.
+  </Step>
+  <Step title="Call EditMeshInPlace every frame">
+    Write only the vertices or indices that actually changed. Return only those stream keys from the callback.
+  </Step>
+  <Step title="Avoid touching index streams when topology is static">
+    If triangulation never changes, never include `FRealtimeMeshStreams::Triangles` in the dirty set. The GPU buffer stays unchanged.
+  </Step>
+  <Step title="Batch section range updates separately">
+    If the active vertex/index range shrinks (e.g. LOD fade-out), call `UpdateSectionRange` after `EditMeshInPlace` rather than inside the edit callback.
+  </Step>
+</Steps>

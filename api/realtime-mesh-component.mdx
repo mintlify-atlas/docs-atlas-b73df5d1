@@ -1,0 +1,171 @@
+---
+title: "URealtimeMeshComponent"
+description: "The primary scene component for rendering a Realtime Mesh. Attach this to any actor to display procedurally generated geometry."
+---
+
+`URealtimeMeshComponent` is the core scene component responsible for rendering a `URealtimeMesh` object in the world. It inherits from `UMeshComponent` and is marked `BlueprintSpawnableComponent`, so you can add it directly to any actor in Blueprint or C++.
+
+```cpp
+UCLASS(
+  ClassGroup=(Rendering, Common),
+  Meta = (BlueprintSpawnableComponent)
+)
+class REALTIMEMESHCOMPONENT_API URealtimeMeshComponent : public UMeshComponent
+```
+
+<Note>
+  One component holds a reference to one `URealtimeMesh`. Multiple components can share the same mesh object, which lets you render the same geometry from different locations without duplicating data.
+</Note>
+
+## Properties
+
+<ResponseField name="RealtimeMesh" type="URealtimeMesh*">
+  The mesh object this component renders. Replicated via `OnRep_RealtimeMesh`. Exposed as `BlueprintReadOnly` and editable in the Details panel under the **RealtimeMesh** category.
+</ResponseField>
+
+<ResponseField name="KeepMomentumOnCollisionUpdate" type="bool">
+  When `true`, the physics body retains its linear and angular velocity when collision geometry is rebuilt at runtime. Defaults to `false`. Useful for moving objects that frequently update their collision shape.
+</ResponseField>
+
+## Assigning a mesh
+
+### SetRealtimeMesh
+
+Assigns an existing `URealtimeMesh` object to this component. If the component already holds a mesh, the previous mesh is unbound and the new mesh is bound.
+
+```cpp
+void SetRealtimeMesh(URealtimeMesh* NewMesh);
+```
+
+<ParamField path="NewMesh" type="URealtimeMesh*">
+  The mesh object to assign. Pass `nullptr` to detach the current mesh.
+</ParamField>
+
+### InitializeRealtimeMesh (Blueprint)
+
+Creates a new instance of the given `URealtimeMesh` subclass, assigns it to this component, and returns it. Use this when you want the component to own the mesh it renders.
+
+```cpp
+URealtimeMesh* InitializeRealtimeMesh(
+    TSubclassOf<URealtimeMesh> MeshClass
+);
+```
+
+<ParamField path="MeshClass" type="TSubclassOf<URealtimeMesh>" required>
+  The concrete subclass to instantiate. Abstract classes are not allowed. The Blueprint meta `DeterminesOutputType` ensures the pin type matches the chosen class.
+</ParamField>
+
+<ResponseField name="return" type="URealtimeMesh*">
+  The newly created mesh instance, already assigned to this component.
+</ResponseField>
+
+### InitializeRealtimeMesh (C++ template)
+
+Type-safe C++ variant that avoids a `Cast` at the call site.
+
+```cpp
+template <typename MeshType>
+MeshType* InitializeRealtimeMesh(
+    TSubclassOf<URealtimeMesh> MeshClass = MeshType::StaticClass()
+);
+```
+
+<ParamField path="MeshClass" type="TSubclassOf<URealtimeMesh>">
+  Optional override for the class to instantiate. Defaults to `MeshType::StaticClass()`.
+</ParamField>
+
+<ResponseField name="return" type="MeshType*">
+  The new mesh instance cast to `MeshType`. Asserts if the cast fails.
+</ResponseField>
+
+**Example**
+
+```cpp
+// C++ — initialize as URealtimeMeshSimple in one line
+URealtimeMeshSimple* Mesh = MeshComponent->InitializeRealtimeMesh<URealtimeMeshSimple>();
+```
+
+## Retrieving the mesh
+
+### GetRealtimeMesh
+
+Returns the currently assigned mesh, or `nullptr` if none is assigned.
+
+```cpp
+URealtimeMesh* GetRealtimeMesh() const;
+```
+
+<ResponseField name="return" type="URealtimeMesh*">
+  The current mesh object, or `nullptr`.
+</ResponseField>
+
+### GetRealtimeMeshAs (C++ template)
+
+Returns the mesh cast to a specific subtype. Asserts if the cast fails.
+
+```cpp
+template <typename RealtimeMeshType>
+RealtimeMeshType* GetRealtimeMeshAs() const;
+```
+
+<ResponseField name="return" type="RealtimeMeshType*">
+  The current mesh cast to `RealtimeMeshType`, or `nullptr` if no mesh is assigned.
+</ResponseField>
+
+**Example**
+
+```cpp
+URealtimeMeshSimple* SimpleMesh = MeshComponent->GetRealtimeMeshAs<URealtimeMeshSimple>();
+if (SimpleMesh)
+{
+    // work with the simple mesh API
+}
+```
+
+## Replication
+
+### OnRep_RealtimeMesh
+
+Network replication handler. Called automatically on clients when the `RealtimeMesh` property replicates. You do not need to call this manually.
+
+```cpp
+void OnRep_RealtimeMesh(URealtimeMesh* OldRealtimeMesh);
+```
+
+<ParamField path="OldRealtimeMesh" type="URealtimeMesh*">
+  The previous mesh value before replication updated the property.
+</ParamField>
+
+<Note>
+  The component returns `true` from `IsSupportedForNetworking()`, so the `RealtimeMesh` property replicates automatically when replication is enabled on the owning actor.
+</Note>
+
+## Overridden UMeshComponent / UPrimitiveComponent methods
+
+These virtual methods are overridden to integrate the Realtime Mesh data into Unreal Engine's rendering and physics pipelines. You rarely need to call them directly.
+
+| Method | Purpose |
+|---|---|
+| `CalcBounds(const FTransform&)` | Returns the world-space bounds derived from the mesh's local bounds. |
+| `CreateSceneProxy()` | Allocates the render-thread proxy for this component. |
+| `GetBodySetup()` | Returns the `UBodySetup` used for physics collision. |
+| `UseNaniteOverrideMaterials()` | Indicates whether Nanite override materials should be used. |
+| `GetNumMaterials()` | Returns the number of material slots on the assigned mesh. |
+| `GetMaterial(int32 ElementIndex)` | Returns the material at the given slot index. |
+| `GetMaterialIndex(FName MaterialSlotName)` | Returns the slot index for a named material slot. |
+| `GetMaterialSlotName(uint32 Index)` | Returns the slot name for a given index. |
+| `GetMaterialSlotNames()` | Returns all material slot names. |
+| `IsMaterialSlotNameValid(FName)` | Returns whether the given slot name exists. |
+| `GetUsedMaterials(TArray<UMaterialInterface*>&, bool)` | Fills the array with all materials in use. |
+
+## Usage example
+
+```cpp
+// Spawn the component, initialize a simple mesh, and add a section group
+URealtimeMeshComponent* RMC = NewObject<URealtimeMeshComponent>(MyActor);
+MyActor->SetRootComponent(RMC);
+RMC->RegisterComponent();
+
+URealtimeMeshSimple* Mesh = RMC->InitializeRealtimeMesh<URealtimeMeshSimple>();
+// ... populate mesh data ...
+```

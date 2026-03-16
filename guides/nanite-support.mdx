@@ -1,0 +1,100 @@
+---
+title: "Nanite Support"
+description: "Enable UE5 Nanite virtualized geometry on a Realtime Mesh, including requirements, resource management, and the non-Nanite fallback."
+---
+
+Nanite is Unreal Engine 5's virtualized geometry system. It streams and renders an extremely high polygon count efficiently by representing geometry as a hierarchy of clusters and rendering only the clusters visible at the current screen resolution.
+
+RMC supports Nanite through `FRealtimeMeshNaniteResources`, a wrapper around UE5's internal `Nanite::FResources` type.
+
+## Requirements and limitations
+
+<Warning>
+Nanite has strict rendering requirements. Meshes that violate these will silently fall back to the standard renderer:
+
+- No translucent or masked materials — Nanite requires fully opaque surfaces.
+- No world-position-offset deformation in the vertex shader.
+- No pixel depth offset.
+- Nanite resources must be pre-built externally; RMC does not generate them at runtime from stream data.
+</Warning>
+
+## How Nanite resources work in RMC
+
+`FRealtimeMeshNaniteResources` wraps `Nanite::FResources` and adds:
+
+- Bounds (`FBoxSphereBounds3f`) required for culling.
+- Lazy GPU initialization via `InitResources` / `ReleaseResources` — called automatically by the RMC render proxy.
+- A custom deleter that queues GPU resource destruction safely on the render thread.
+
+Create an instance using the static factory:
+
+```cpp
+// Move an existing Nanite::FResources into a managed RMC pointer
+FRealtimeMeshNaniteResourcesPtr NaniteResources =
+    FRealtimeMeshNaniteResources::Create(
+        MoveTemp(MyNaniteResources),  // Nanite::FResources&&
+        MeshBounds);                  // FBoxSphereBounds3f
+
+// Or copy an existing resource
+FRealtimeMeshNaniteResourcesPtr NaniteResources =
+    FRealtimeMeshNaniteResources::CreateFromCopy(
+        MyNaniteResources,
+        MeshBounds);
+```
+
+## Assigning and clearing Nanite resources
+
+Call `SetNaniteResources` inside an update context on `URealtimeMeshSimple`'s underlying mesh data, or use the public helpers:
+
+```cpp
+// Set Nanite resources (requires an FRealtimeMeshUpdateContext internally)
+// The mesh data layer handles the update context for you via the Simple API.
+RealtimeMesh->GetMeshData()->SetNaniteResources(
+    UpdateContext,
+    MoveTemp(NaniteResources));
+
+// Remove Nanite resources and revert to standard rendering
+RealtimeMesh->GetMeshData()->ClearNaniteResources(UpdateContext);
+```
+
+<Note>
+`HasNaniteResources` returns `true` only when valid, initialized resources are present. The render proxy checks this flag each frame to decide which rendering path to use.
+</Note>
+
+## Non-Nanite fallback
+
+When Nanite is not active — either because no resources have been set, because the project has Nanite disabled, or because the material is incompatible — the component renders normally using its standard stream-based LOD pipeline. No additional configuration is required; the fallback is automatic.
+
+To check programmatically whether Nanite is active on the component:
+
+```cpp
+bool bNaniteActive = RealtimeMeshComponent->UseNaniteOverrideMaterials();
+```
+
+`UseNaniteOverrideMaterials()` returns `true` when the component is rendering via Nanite and applying Nanite override materials.
+
+## Validity checks
+
+`FRealtimeMeshNaniteResources::HasValidData()` returns `true` when `RootData` is non-empty. The initialization path performs additional checks:
+
+- Empty `RootData` → logs a warning and skips initialization.
+- Empty `HierarchyNodes` → logs a warning (hierarchy is required for cluster streaming).
+- `NumClusters == 0` → logs a warning (may cause visual artifacts).
+
+```cpp
+if (!NaniteResources->HasValidData())
+{
+    UE_LOG(LogTemp, Warning, TEXT("Nanite resource data is empty — skipping."));
+}
+```
+
+## Summary
+
+| Task | API |
+|---|---|
+| Create resource from `Nanite::FResources` | `FRealtimeMeshNaniteResources::Create(...)` |
+| Copy an existing resource | `FRealtimeMeshNaniteResources::CreateFromCopy(...)` |
+| Assign to mesh | `FRealtimeMeshSimple::SetNaniteResources(ctx, ptr)` |
+| Remove from mesh | `FRealtimeMeshSimple::ClearNaniteResources(ctx)` |
+| Check if active on component | `URealtimeMeshComponent::UseNaniteOverrideMaterials()` |
+| Check resource validity | `FRealtimeMeshNaniteResources::HasValidData()` |

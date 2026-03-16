@@ -1,0 +1,74 @@
+---
+title: "Introduction"
+description: "Realtime Mesh Component (RMC) is a high-performance Unreal Engine 5 plugin for rendering runtime-generated procedural geometry."
+---
+
+## What is RMC?
+
+The **Realtime Mesh Component** (RMC) is a plugin for Unreal Engine 5 that gives you a high-performance, feature-rich component for generating and rendering procedural geometry at runtime. Whether you need to load custom mesh data, build debug visualizations, modify existing models on the fly, or procedurally generate entire worlds, RMC is designed to handle it all.
+
+RMC is a direct replacement for Unreal Engine's built-in `ProceduralMeshComponent` (PMC). It exposes a much more fine-grained API for advanced use cases while remaining straightforward to use for simple ones — matching the ease of PMC without sacrificing capability.
+
+<Note>
+  RMC has been in active development for **6+ years**, evolving from UE4 through UE5. It is used by individuals, schools, and Fortune 500 companies across many shipped projects.
+</Note>
+
+## Why RMC instead of ProceduralMeshComponent?
+
+The built-in `ProceduralMeshComponent` works for basic use cases but has significant limitations in performance and flexibility. RMC was built from the ground up to address these shortcomings.
+
+<CardGroup cols={2}>
+  <Card title="Higher Performance" icon="bolt">
+    RMC uses a more efficient rendering pipeline than PMC. Mesh data is structured into typed streams, reducing unnecessary copies and enabling fine-grained GPU upload control.
+  </Card>
+  <Card title="LOD Support" icon="layer-group">
+    RMC has first-class support for multiple Levels of Detail (LODs), allowing you to define different mesh resolutions that the engine selects based on screen size — just like Static Meshes.
+  </Card>
+  <Card title="Collision" icon="shield">
+    Per-section complex collision generation is built in. You can enable or disable collision on individual sections and use both simple and complex geometry representations.
+  </Card>
+  <Card title="Nanite Support" icon="microchip">
+    RMC supports supplying Nanite resources for runtime meshes, enabling Nanite's virtualized geometry pipeline for procedurally-generated content.
+  </Card>
+  <Card title="Blueprint & C++ APIs" icon="code">
+    Both a full C++ API and Blueprint-friendly wrappers are provided. `URealtimeMeshSimple` and `ARealtimeMeshActor` offer Blueprint-callable functions for every major operation.
+  </Card>
+  <Card title="Networking" icon="network-wired">
+    `URealtimeMeshComponent` implements `IsSupportedForNetworking()` and replicates its mesh reference, making it compatible with Unreal's built-in replication system.
+  </Card>
+</CardGroup>
+
+## Key concepts
+
+RMC organizes mesh data in a hierarchy:
+
+| Level | Type | Description |
+|---|---|---|
+| Mesh | `URealtimeMeshSimple` | The top-level mesh object, owns LODs and material slots |
+| LOD | `FRealtimeMeshLODKey` | A level of detail, contains one or more section groups |
+| Section Group | `FRealtimeMeshSectionGroupKey` | Shares a single set of vertex/index buffers across sections |
+| Section | `FRealtimeMeshSectionKey` | A renderable slice of a section group with its own material and draw config |
+| Stream Set | `FRealtimeMeshStreamSet` | The raw typed data buffers (position, tangents, texcoords, triangles, etc.) |
+
+Poly groups let you split a single `FRealtimeMeshStreamSet` into multiple sections without duplicating buffer data — each triangle carries an index that determines which section it belongs to.
+
+## Engine version compatibility
+
+| RMC Version | Supported Unreal Engine Versions |
+|---|---|
+| **v5.x (current)** | UE 5.0 and above |
+| v4.1 | UE 4.23 and above |
+| v4.0 | UE 4.20 and above |
+| v3.0 | UE 4.17 and above |
+| v2.0 | UE 4.12 and above |
+| v1.2 | UE 4.10 and above |
+
+The current release is **v5.3.2**. Older versions are available in the GitHub releases section.
+
+## Community & support
+
+The RMC community is active and welcoming. For questions, support, and discussion:
+
+<Card title="Join the Discord" icon="discord" href="https://discord.gg/KGvBBTv">
+  The primary support channel for RMC. Get help from the community and the author directly.
+</Card>

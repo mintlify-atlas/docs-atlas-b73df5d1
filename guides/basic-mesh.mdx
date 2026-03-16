@@ -1,0 +1,206 @@
+---
+title: "Creating a Basic Mesh"
+description: "Step-by-step guide to building a procedural triangle with TRealtimeMeshBuilderLocal, material slots, section groups, and poly groups."
+---
+
+This guide walks through the minimal code required to render a procedural mesh using `URealtimeMeshSimple` and `TRealtimeMeshBuilderLocal`. The example produces a two-sided triangle — each face using a separate poly group so they can be assigned different materials.
+
+<Steps>
+
+<Step title="Initialize URealtimeMeshSimple">
+
+Call `InitializeRealtimeMesh<URealtimeMeshSimple>()` on the component. This replaces any previously assigned mesh and returns a `URealtimeMeshSimple*` you work with for the rest of the setup.
+
+```cpp
+URealtimeMeshSimple* RealtimeMesh =
+    GetRealtimeMeshComponent()->InitializeRealtimeMesh<URealtimeMeshSimple>();
+```
+
+`URealtimeMeshSimple` is the fire-and-forget implementation — it holds the stream data on the CPU side and handles render-thread synchronisation automatically.
+
+</Step>
+
+<Step title="Create a StreamSet and a builder">
+
+All mesh data lives in an `FRealtimeMeshStreamSet`. The set contains individual typed streams — position, tangents, UVs, triangles, and so on. You do not need to add those streams manually; `TRealtimeMeshBuilderLocal` manages them for you.
+
+```cpp
+FRealtimeMeshStreamSet StreamSet;
+TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+```
+
+The four template parameters control storage precision:
+
+| Parameter | Type used | Meaning |
+|---|---|---|
+| `uint16` | Index type | 16-bit vertex indices (supports up to 65 535 unique vertices) |
+| `FPackedNormal` | Tangent storage | Normal-precision tangent/normal pair (8 bytes per vertex) |
+| `FVector2DHalf` | UV storage | Half-precision UVs (4 bytes per channel per vertex) |
+| `1` | UV channel count | Number of UV channels to allocate |
+
+For denser geometry or higher precision swap in `uint32`, `FRealtimeMeshTangentsHighPrecision`, `FVector2f`, or a higher channel count.
+
+</Step>
+
+<Step title="Enable optional streams">
+
+Streams for tangents, texture coordinates, vertex colors, and poly groups are opt-in. Call the corresponding `Enable*` methods before adding any vertices.
+
+```cpp
+Builder.EnableTangents();    // adds the tangents stream
+Builder.EnableTexCoords();   // adds the texcoords stream
+Builder.EnableColors();      // adds the color stream
+Builder.EnablePolyGroups();  // adds a per-triangle poly group index stream
+```
+
+<Note>
+Poly groups allow a single stream set to drive multiple render sections. Each triangle is tagged with an integer index; sections are created automatically per unique index when you call `CreateSectionGroup`.
+</Note>
+
+</Step>
+
+<Step title="Add vertices">
+
+`AddVertex` returns a temporary proxy that supports method chaining. The call returns the new vertex index as an `int32`.
+
+```cpp
+int32 V0 = Builder.AddVertex(FVector3f(-50.0f, 0.0f, 0.0f))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Red)
+    .SetTexCoord(FVector2f(0.0f, 0.0f));
+
+int32 V1 = Builder.AddVertex(FVector3f(0.0f, 0.0f, 100.0f))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Green)
+    .SetTexCoord(FVector2f(0.5f, 1.0f));
+
+int32 V2 = Builder.AddVertex(FVector3f(50.0, 0.0, 0.0))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Blue)
+    .SetTexCoord(FVector2f(1.0f, 0.0f));
+```
+
+The setter methods (`SetNormalAndTangent`, `SetColor`, `SetTexCoord`) write only to the streams that were enabled. Calling them when the corresponding stream is disabled is a no-op.
+
+</Step>
+
+<Step title="Add triangles">
+
+Winding order follows Unreal's convention: counter-clockwise when viewed from the front face. The final argument is the **poly group index** used to split the triangles into sections.
+
+```cpp
+// Front face — poly group 0
+Builder.AddTriangle(V0, V1, V2, 0);
+
+// Back face — poly group 1 (reversed winding to see the other side)
+Builder.AddTriangle(V2, V1, V0, 1);
+```
+
+In real meshes you would not normally add a reversed duplicate. It is done here only so the single triangle is visible from both sides.
+
+</Step>
+
+<Step title="Set up material slots">
+
+`SetupMaterialSlot` registers a named material slot on the mesh. The integer is the slot index you will reference when configuring sections.
+
+```cpp
+RealtimeMesh->SetupMaterialSlot(0, "PrimaryMaterial");
+RealtimeMesh->SetupMaterialSlot(1, "SecondaryMaterial");
+```
+
+</Step>
+
+<Step title="Create keys and upload the section group">
+
+Keys are lightweight identifiers that let you reference section groups and sections later (for updates or removal).
+
+```cpp
+// Identifies the section group within LOD 0
+const FRealtimeMeshSectionGroupKey GroupKey =
+    FRealtimeMeshSectionGroupKey::Create(0, FName("TestTriangle"));
+
+// Each key ties a poly group index to the group key above
+const FRealtimeMeshSectionKey PolyGroup0SectionKey =
+    FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+const FRealtimeMeshSectionKey PolyGroup1SectionKey =
+    FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 1);
+
+// Upload the stream data. Because the stream set has poly groups,
+// RMC auto-creates one section per unique poly group index.
+RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet);
+```
+
+`FRealtimeMeshSectionGroupKey::Create(LODIndex, Name)` always scopes the group to a specific LOD. `FRealtimeMeshSectionKey::CreateForPolyGroup` creates a deterministic key derived from the group key and the poly group integer.
+
+</Step>
+
+<Step title="Configure section rendering">
+
+`UpdateSectionConfig` assigns a material slot (and optionally visibility, shadow casting, and other flags) to each section. `FRealtimeMeshSectionConfig(N)` is a shorthand that sets the material slot to `N` with all other defaults enabled.
+
+```cpp
+RealtimeMesh->UpdateSectionConfig(PolyGroup0SectionKey, FRealtimeMeshSectionConfig(0));
+RealtimeMesh->UpdateSectionConfig(PolyGroup1SectionKey, FRealtimeMeshSectionConfig(1));
+```
+
+After this call the mesh is ready to render.
+
+</Step>
+
+</Steps>
+
+## Complete example
+
+The following is the full `OnConstruction` implementation from `RealtimeMeshBasic.cpp`:
+
+```cpp
+void ARealtimeMeshBasic::OnConstruction(const FTransform& Transform)
+{
+    Super::OnConstruction(Transform);
+
+    URealtimeMeshSimple* RealtimeMesh =
+        GetRealtimeMeshComponent()->InitializeRealtimeMesh<URealtimeMeshSimple>();
+
+    FRealtimeMeshStreamSet StreamSet;
+    TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+
+    Builder.EnableTangents();
+    Builder.EnableTexCoords();
+    Builder.EnableColors();
+    Builder.EnablePolyGroups();
+
+    int32 V0 = Builder.AddVertex(FVector3f(-50.0f, 0.0f, 0.0f))
+        .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+        .SetColor(FColor::Red)
+        .SetTexCoord(FVector2f(0.0f, 0.0f));
+
+    int32 V1 = Builder.AddVertex(FVector3f(0.0f, 0.0f, 100.0f))
+        .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+        .SetColor(FColor::Green)
+        .SetTexCoord(FVector2f(0.5f, 1.0f));
+
+    int32 V2 = Builder.AddVertex(FVector3f(50.0, 0.0, 0.0))
+        .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+        .SetColor(FColor::Blue)
+        .SetTexCoord(FVector2f(1.0f, 0.0f));
+
+    Builder.AddTriangle(V0, V1, V2, 0);
+    Builder.AddTriangle(V2, V1, V0, 1);
+
+    RealtimeMesh->SetupMaterialSlot(0, "PrimaryMaterial");
+    RealtimeMesh->SetupMaterialSlot(1, "SecondaryMaterial");
+
+    const FRealtimeMeshSectionGroupKey GroupKey =
+        FRealtimeMeshSectionGroupKey::Create(0, FName("TestTriangle"));
+    const FRealtimeMeshSectionKey PolyGroup0SectionKey =
+        FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+    const FRealtimeMeshSectionKey PolyGroup1SectionKey =
+        FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 1);
+
+    RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet);
+
+    RealtimeMesh->UpdateSectionConfig(PolyGroup0SectionKey, FRealtimeMeshSectionConfig(0));
+    RealtimeMesh->UpdateSectionConfig(PolyGroup1SectionKey, FRealtimeMeshSectionConfig(1));
+}
+```

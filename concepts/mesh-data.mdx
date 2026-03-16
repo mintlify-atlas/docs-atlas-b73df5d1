@@ -1,0 +1,167 @@
+---
+title: "Mesh Data and Streams"
+description: "How RMC stores mesh data in typed streams, what each stream contains, and the two approaches for building stream data in C++."
+---
+
+Mesh data in RMC is not stored as a monolithic vertex buffer. Instead it is split into a collection of typed **streams**, each holding a single attribute (positions, tangents, UVs, triangles, etc.). This separation gives you fine-grained control over memory layout, GPU upload cost, and which attributes are present at all.
+
+## FRealtimeMeshStreamSet
+
+`FRealtimeMeshStreamSet` is the top-level container. It owns a map of `FRealtimeMeshStreamKey` → `FRealtimeMeshStream`. You create one, populate it, then hand it to `CreateSectionGroup` or `UpdateSectionGroup`:
+
+```cpp
+FRealtimeMeshStreamSet StreamSet;
+// ... populate streams ...
+RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet);
+```
+
+The set does not allow implicit copy (to prevent accidental expensive copies). Use `CopyFrom()` or the explicit copy constructor when you need a copy.
+
+## FRealtimeMeshStream
+
+Each `FRealtimeMeshStream` is a typed, resizable array backed by a custom heap allocator. It knows:
+
+- Its **key** (`FRealtimeMeshStreamKey`): stream type (vertex or index) + name
+- Its **buffer layout** (`FRealtimeMeshBufferLayout`): element type + number of elements per row
+- Its **stride**: bytes per row
+
+Streams behave like `TArray` and expose `Add`, `Append`, `SetRange`, `Reserve`, `SetNumUninitialized`, etc.
+
+## Stream keys
+
+`FRealtimeMeshStreamKey` combines an `ERealtimeMeshStreamType` (Vertex or Index) with an `FName`. The `FRealtimeMeshStreams` namespace provides pre-built keys for all built-in streams:
+
+```cpp
+// From RealtimeMeshDataStream.h
+struct FRealtimeMeshStreams
+{
+    // Vertex streams
+    static const FRealtimeMeshStreamKey Position;    // Vertex, "Position"
+    static const FRealtimeMeshStreamKey Tangents;    // Vertex, "Tangents"
+    static const FRealtimeMeshStreamKey TexCoords;   // Vertex, "TexCoords"
+    static const FRealtimeMeshStreamKey Color;       // Vertex, "Color"
+
+    // Index streams
+    static const FRealtimeMeshStreamKey Triangles;              // Index, "Triangles"
+    static const FRealtimeMeshStreamKey DepthOnlyTriangles;     // Index, "DepthOnlyTriangles"
+    static const FRealtimeMeshStreamKey ReversedTriangles;      // Index, "ReversedTriangles"
+    static const FRealtimeMeshStreamKey PolyGroups;             // Index, "PolyGroups"
+    static const FRealtimeMeshStreamKey DepthOnlyPolyGroups;    // Index, "DepthOnlyPolyGroups"
+    static const FRealtimeMeshStreamKey PolyGroupSegments;      // Index, "PolyGroupSegments"
+};
+```
+
+## Built-in streams reference
+
+| Stream key | Stream type | Storage type | Interface type | Purpose |
+|---|---|---|---|---|
+| `Position` | Vertex | `FVector3f` | `FVector3f` | Per-vertex world-space position |
+| `Tangents` | Vertex | `FRealtimeMeshTangentsNormalPrecision` | `FRealtimeMeshTangentsHighPrecision` | Normal + tangent packed together |
+| `TexCoords` | Vertex | `FVector2DHalf` | `FVector2f` | UV channel(s); multi-element for multiple UV sets |
+| `Color` | Vertex | `FColor` | `FColor` | Per-vertex color (RGBA8) |
+| `Triangles` | Index | `TIndex3<uint16>` | `TIndex3<uint32>` | Main render triangles |
+| `DepthOnlyTriangles` | Index | `TIndex3<uint16>` | `TIndex3<uint32>` | Simplified triangles used for depth/shadow passes |
+| `ReversedTriangles` | Index | `TIndex3<uint16>` | `TIndex3<uint32>` | Back-face variants for two-sided materials |
+| `PolyGroups` | Index | `uint16` | `uint32` | Per-triangle group index; drives auto-section creation |
+| `DepthOnlyPolyGroups` | Index | `uint16` | `uint32` | Poly group index for depth-only triangles |
+| `PolyGroupSegments` | Index | — | — | Segment data for poly group ranges |
+
+<Note>
+The **storage type** is what is actually written to the GPU. The **interface type** is what you work with in C++. RMC performs automatic conversion between the two, so you can write `FVector2f` and have it stored as `FVector2DHalf` without any extra code.
+</Note>
+
+## Two approaches for building stream data
+
+### 1. TRealtimeMeshBuilderLocal (high-level)
+
+`TRealtimeMeshBuilderLocal` is a convenience wrapper that creates all the common streams for you and provides a vertex-centric API. Template parameters control index width, tangent precision, UV precision, and UV channel count:
+
+```cpp
+// <IndexType, TangentType, TexCoordType, NumTexCoords>
+TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+
+Builder.EnableTangents();
+Builder.EnableTexCoords();
+Builder.EnableColors();
+Builder.EnablePolyGroups();  // adds the PolyGroups index stream
+
+int32 V0 = Builder.AddVertex(FVector3f(-50.0f, 0.0f, 0.0f))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Red)
+    .SetTexCoord(FVector2f(0.0f, 0.0f));
+
+Builder.AddTriangle(V0, V1, V2, 0 /* poly group index */);
+```
+
+### 2. TRealtimeMeshStreamBuilder (per-stream)
+
+`TRealtimeMeshStreamBuilder<InterfaceType, StorageType>` wraps a single stream and lets you add elements one at a time. This gives maximum flexibility:
+
+```cpp
+FRealtimeMeshStreamSet StreamSet;
+
+// Position stream: stored and accessed as FVector3f
+TRealtimeMeshStreamBuilder<FVector3f> PositionBuilder(
+    StreamSet.AddStream(FRealtimeMeshStreams::Position,
+                        GetRealtimeMeshBufferLayout<FVector3f>()));
+
+// Tangents: stored as normal precision, accessed as high precision
+TRealtimeMeshStreamBuilder<FRealtimeMeshTangentsHighPrecision,
+                           FRealtimeMeshTangentsNormalPrecision> TangentBuilder(
+    StreamSet.AddStream(FRealtimeMeshStreams::Tangents,
+                        GetRealtimeMeshBufferLayout<FRealtimeMeshTangentsNormalPrecision>()));
+
+// UV: stored as half-float, accessed as float
+TRealtimeMeshStreamBuilder<FVector2f, FVector2DHalf> TexCoordsBuilder(
+    StreamSet.AddStream(FRealtimeMeshStreams::TexCoords,
+                        GetRealtimeMeshBufferLayout<FVector2DHalf>()));
+
+// Colors: stored and accessed as FColor
+TRealtimeMeshStreamBuilder<FColor> ColorBuilder(
+    StreamSet.AddStream(FRealtimeMeshStreams::Color,
+                        GetRealtimeMeshBufferLayout<FColor>()));
+
+// Triangles: stored as uint16 indices, accessed as uint32
+TRealtimeMeshStreamBuilder<TIndex3<uint32>, TIndex3<uint16>> TrianglesBuilder(
+    StreamSet.AddStream(FRealtimeMeshStreams::Triangles,
+                        GetRealtimeMeshBufferLayout<TIndex3<uint16>>()));
+
+// PolyGroups: stored as uint16, accessed as uint32
+TRealtimeMeshStreamBuilder<uint32, uint16> PolygroupsBuilder(
+    StreamSet.AddStream(FRealtimeMeshStreams::PolyGroups,
+                        GetRealtimeMeshBufferLayout<uint16>()));
+
+// Add vertices
+int32 V0 = PositionBuilder.Add(FVector3f(-50.0f, 0.0f, 0.0f));
+TangentBuilder.Add(FRealtimeMeshTangentsHighPrecision(
+    FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f)));
+ColorBuilder.Add(FColor::Red);
+TexCoordsBuilder.Add(FVector2f(0.0f, 0.0f));
+
+// Add a triangle with a poly group assignment
+TrianglesBuilder.Add(TIndex3<uint32>(V0, V1, V2));
+PolygroupsBuilder.Add(0);
+```
+
+## Type conversion
+
+RMC performs automatic element-type conversion when the storage type and interface type differ, as long as the conversion is registered via `FRealtimeMeshTypeConversionUtilities`. Conversions between float↔half and between precision levels for normals are built in. If you supply a type that cannot be converted, the engine asserts at runtime.
+
+You can check convertibility programmatically:
+
+```cpp
+bool bCanConvert = Stream.CanConvertTo<FVector2f>();
+bool bConverted  = Stream.ConvertTo<FVector2f>();  // converts in-place
+```
+
+## Stream linkage
+
+Streams can be grouped into a **link pool** so that resizing one stream automatically resizes all linked streams. This is how the high-level builders keep vertex attribute streams in sync:
+
+```cpp
+StreamSet.AddStreamToLinkPool("Vertices", FRealtimeMeshStreams::Position,
+    FRealtimeMeshStreamDefaultRowValue{});
+StreamSet.AddStreamToLinkPool("Vertices", FRealtimeMeshStreams::Tangents,
+    FRealtimeMeshStreamDefaultRowValue{});
+// Now adding a row to Position also reserves a row in Tangents
+```

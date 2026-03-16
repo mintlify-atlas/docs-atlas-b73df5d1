@@ -1,0 +1,128 @@
+---
+title: "Lumen Card Representation"
+description: "Provide custom Lumen surface cards to procedural meshes so that Lumen global illumination resolves lighting accurately on large or complex geometry."
+---
+
+Lumen, Unreal Engine 5's real-time global illumination system, represents scene surfaces as a set of **surface cards** — axis-aligned planar proxies that cache irradiance and allow fast radiance lookups. For static meshes, Unreal generates cards offline. For `URealtimeMeshSimple`, you provide the card representation explicitly via `FRealtimeMeshCardRepresentation`.
+
+<Note>
+Card representations require Lumen to be enabled in your project. Check **Project Settings → Rendering → Global Illumination → Lumen**. Without Lumen active, `SetCardRepresentation` still stores the data but the renderer never uses it.
+</Note>
+
+## When cards improve GI quality
+
+<Info>
+Card representations make the largest difference for **large, flat, or box-like architectural surfaces** — floors, walls, ceilings, terrain patches. On small or highly detailed meshes the default Lumen scene capture may already be sufficient. Profile with `r.Lumen.Visualize.CardPlacement 1` to inspect card coverage.
+</Info>
+
+## FRealtimeMeshCardRepresentation
+
+Declared in `Mesh/RealtimeMeshCardRepresentation.h`, this struct wraps Unreal's `FCardRepresentationData`:
+
+```cpp
+USTRUCT(BlueprintType)
+struct REALTIMEMESHCOMPONENT_API FRealtimeMeshCardRepresentation
+{
+    // Local-space AABB of the mesh
+    FBox Bounds;
+
+    // True when the mesh has significant two-sided surfaces
+    bool bMostlyTwoSided;
+
+    // Per-card build data describing each planar proxy
+    TArray<FLumenCardBuildData> CardBuildData;
+};
+```
+
+Key accessors:
+
+```cpp
+bool         IsValid() const;           // true if CardBuildData is populated
+const FBox&  GetBounds() const;         // local-space AABB
+
+// Construct from existing engine card data
+FRealtimeMeshCardRepresentation(const FCardRepresentationData& Src);
+
+// Convert back to engine rendering structures
+FCardRepresentationData CreateRenderingData() const;
+FCardRepresentationData MoveToRenderingData();  // destructive, avoids copy
+```
+
+## Generating card data externally
+
+RMC does not auto-generate cards. You must supply `FLumenCardBuildData` entries that describe your mesh's surface planes. Two practical approaches:
+
+- **Copy from a proxy static mesh** — build a low-poly hull in your DCC tool, import it as a `UStaticMesh`, extract its `FCardRepresentationData` from the render data, and pass it to `FRealtimeMeshCardRepresentation(const FCardRepresentationData& Src)`.
+- **Procedural generation** — construct `FLumenCardBuildData` entries directly, placing cards on each major surface of your mesh (e.g. the six faces of a procedural room).
+
+## Setting the card representation (C++)
+
+```cpp
+// Move variant — preferred, avoids a copy
+TFuture<ERealtimeMeshProxyUpdateStatus> SetCardRepresentation(
+    FRealtimeMeshCardRepresentation&& InCardRepresentation);
+
+// Clear the card representation
+TFuture<ERealtimeMeshProxyUpdateStatus> ClearCardRepresentation();
+```
+
+Example:
+
+```cpp
+// Assume SourceCards was built or copied from a static mesh asset
+FCardRepresentationData SourceCards = BuildCardsForMyMesh();
+
+FRealtimeMeshCardRepresentation CardRep(SourceCards);
+
+RealtimeMesh->SetCardRepresentation(MoveTemp(CardRep))
+    .Then([](ERealtimeMeshProxyUpdateStatus Status)
+    {
+        // Proxy update complete
+    });
+```
+
+`SetCardRepresentation` returns a `TFuture<ERealtimeMeshProxyUpdateStatus>` that completes once the render thread has consumed the new data.
+
+## Reading the current card representation
+
+`GetCardRepresentation` requires a `FRealtimeMeshLockContext` because the card data is shared between threads:
+
+```cpp
+const FRealtimeMeshCardRepresentation* GetCardRepresentation(
+    const RealtimeMesh::FRealtimeMeshLockContext& LockContext) const;
+```
+
+Obtain a lock context via `FRealtimeMeshAccessContext`:
+
+```cpp
+{
+    RealtimeMesh::FRealtimeMeshAccessContext AccessCtx(RealtimeMesh->GetMesh());
+    const FRealtimeMeshCardRepresentation* Cards =
+        RealtimeMesh->GetCardRepresentation(AccessCtx);
+
+    if (Cards && Cards->IsValid())
+    {
+        FBox Bounds = Cards->GetBounds();
+    }
+} // lock released here
+```
+
+## Blueprint API
+
+Blueprints use the completion-callback overload:
+
+```cpp
+UFUNCTION(BlueprintCallable, Category = "Components|RealtimeMesh",
+          meta = (AutoCreateRefTerm = "OnComplete"))
+void SetCardRepresentation(
+    const FRealtimeMeshCardRepresentation& CardRepresentation,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete);
+```
+
+The `FRealtimeMeshSimpleCompletionCallback` receives `ERealtimeMeshProxyUpdateStatus` when the render proxy has been updated.
+
+## Serialization
+
+Card representation data is serialized via `FRealtimeMeshCardRepresentation::Serialize`, which is called as part of the owning `URealtimeMesh::Serialize` pass when `bShouldSerializeMeshData` is `true`. Cards are saved into the package and restored on load, so you do not need to regenerate them at startup.
+
+For procedural meshes that rebuild cards at runtime, set `bShouldSerializeMeshData = false` to prevent stale card data from being baked into cooked builds.

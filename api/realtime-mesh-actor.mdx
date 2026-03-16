@@ -1,0 +1,177 @@
+---
+title: "ARealtimeMeshActor"
+description: "A Blueprint-friendly base actor that owns a URealtimeMeshComponent and provides helpers for procedural mesh generation."
+---
+
+`ARealtimeMeshActor` is a ready-to-use `AActor` subclass that wraps a `URealtimeMeshComponent`. It is designed as the starting point for Blueprint and C++ actors that generate their geometry procedurally. The actor wires up construction-script–style rebuilds through the `OnGenerateMesh` event, with optional deferral and freeze controls.
+
+```cpp
+UCLASS(ConversionRoot, ComponentWrapperClass, ClassGroup=RealtimeMesh)
+class REALTIMEMESHCOMPONENT_API ARealtimeMeshActor : public AActor
+```
+
+## Properties
+
+<ResponseField name="bDeferGeneration" type="bool">
+  When `true`, mesh generation is moved out of `OnConstruction` and into the `OnGenerateMesh` event instead. This avoids running generation code every frame while you drag the actor in the editor viewport, improving editor performance. Defaults to `false`.
+</ResponseField>
+
+<ResponseField name="bFrozen" type="bool">
+  When `true`, automatic mesh rebuilding is suspended. The mesh can still be modified by calling functions explicitly, but the actor will not trigger a rebuild on its own. Defaults to `false`.
+</ResponseField>
+
+<ResponseField name="bResetOnRebuild" type="bool">
+  When `true`, the `URealtimeMeshComponent` is cleared before `OnGenerateMesh` executes, ensuring each rebuild starts from a clean slate. Defaults to `true`. Set to `false` if you want incremental updates.
+</ResponseField>
+
+## Accessing the component
+
+### GetRealtimeMeshComponent
+
+Returns the `URealtimeMeshComponent` owned by this actor.
+
+```cpp
+URealtimeMeshComponent* GetRealtimeMeshComponent() const;
+```
+
+<ResponseField name="return" type="URealtimeMeshComponent*">
+  The component. Never `nullptr` on a properly constructed actor.
+</ResponseField>
+
+## Stream and builder helpers
+
+These Blueprint-callable factory methods create stream and builder objects scoped to this actor. They are convenience wrappers so you do not have to manage object creation yourself in Blueprint graphs.
+
+### MakeStream
+
+Creates a new `URealtimeMeshStream` with the given key, type, and element count.
+
+```cpp
+URealtimeMeshStream* MakeStream(
+    const FRealtimeMeshStreamKey& StreamKey,
+    ERealtimeMeshSimpleStreamType StreamType,
+    int32 NumElements
+);
+```
+
+<ParamField path="StreamKey" type="FRealtimeMeshStreamKey" required>
+  Identifies the stream within a section group (e.g. position, tangents, tex coords, triangles).
+</ParamField>
+
+<ParamField path="StreamType" type="ERealtimeMeshSimpleStreamType" required>
+  The data type / layout for elements in this stream.
+</ParamField>
+
+<ParamField path="NumElements" type="int32" required>
+  Initial element capacity to allocate.
+</ParamField>
+
+<ResponseField name="return" type="URealtimeMeshStream*">
+  The newly created stream object.
+</ResponseField>
+
+### MakeStreamSet
+
+Creates an empty `URealtimeMeshStreamSet` that can hold multiple streams.
+
+```cpp
+URealtimeMeshStreamSet* MakeStreamSet();
+```
+
+<ResponseField name="return" type="URealtimeMeshStreamSet*">
+  An empty stream set ready to be populated.
+</ResponseField>
+
+### MakeMeshBuilder
+
+Creates a `URealtimeMeshLocalBuilder` configured for the specified stream layout. The builder provides a higher-level API for appending vertices and triangles without managing raw streams directly.
+
+```cpp
+URealtimeMeshLocalBuilder* MakeMeshBuilder(
+    ERealtimeMeshSimpleStreamConfig WantedTangents      = ERealtimeMeshSimpleStreamConfig::Normal,
+    ERealtimeMeshSimpleStreamConfig WantedTexCoords     = ERealtimeMeshSimpleStreamConfig::Normal,
+    bool bWants32BitIndices                             = false,
+    ERealtimeMeshSimpleStreamConfig WantedPolyGroupType = ERealtimeMeshSimpleStreamConfig::None,
+    bool bWantsColors                                   = true,
+    int32 WantedTexCoordChannels                        = 1,
+    bool bKeepExistingData                              = true
+);
+```
+
+<ParamField path="WantedTangents" type="ERealtimeMeshSimpleStreamConfig" default="Normal">
+  Tangent stream precision. Use `Normal` for standard quality or `High` for 32-bit tangents.
+</ParamField>
+
+<ParamField path="WantedTexCoords" type="ERealtimeMeshSimpleStreamConfig" default="Normal">
+  Texture coordinate stream precision.
+</ParamField>
+
+<ParamField path="bWants32BitIndices" type="bool" default="false">
+  When `true`, the index buffer uses 32-bit integers, allowing more than 65535 vertices per section group.
+</ParamField>
+
+<ParamField path="WantedPolyGroupType" type="ERealtimeMeshSimpleStreamConfig" default="None">
+  Whether to include a poly group stream for multi-material meshes. Set to `None` if you do not need material separation.
+</ParamField>
+
+<ParamField path="bWantsColors" type="bool" default="true">
+  Include a per-vertex color stream.
+</ParamField>
+
+<ParamField path="WantedTexCoordChannels" type="int32" default="1">
+  Number of UV channels to allocate.
+</ParamField>
+
+<ParamField path="bKeepExistingData" type="bool" default="true">
+  When `true`, existing stream data is preserved when the builder is reconfigured.
+</ParamField>
+
+<ResponseField name="return" type="URealtimeMeshLocalBuilder*">
+  A configured mesh builder instance.
+</ResponseField>
+
+## Mesh generation
+
+### OnGenerateMesh
+
+BlueprintNativeEvent fired when the actor should (re)build its mesh. Override this in Blueprint or C++ instead of using the Construction Script when `bDeferGeneration` is `true`.
+
+```cpp
+UFUNCTION(BlueprintNativeEvent, CallInEditor, Category = "Events")
+void OnGenerateMesh();
+```
+
+<Tip>
+  Enable `bDeferGeneration` and implement `OnGenerateMesh` in Blueprint to avoid expensive generation code running every frame while dragging the actor in the editor.
+</Tip>
+
+### ExecuteRebuildGeneratedMeshIfPending
+
+Triggers a rebuild if the actor has been flagged as needing one (for example, after `OnConstruction` ran). Called automatically by the engine at appropriate times; you can also call it manually to force a synchronous rebuild.
+
+```cpp
+virtual void ExecuteRebuildGeneratedMeshIfPending();
+```
+
+## Usage example
+
+```cpp
+// C++ subclass that generates a flat quad
+void AMyMeshActor::OnGenerateMesh_Implementation()
+{
+    URealtimeMeshSimple* Mesh =
+        GetRealtimeMeshComponent()->InitializeRealtimeMesh<URealtimeMeshSimple>();
+
+    FRealtimeMeshStreamSet StreamSet;
+    TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+    Builder.EnableTangents();
+    Builder.EnableTexCoords();
+    Builder.EnablePolyGroups();
+
+    // Add vertices and triangles ...
+
+    const FRealtimeMeshSectionGroupKey GroupKey =
+        FRealtimeMeshSectionGroupKey::Create(0, FName("MainGroup"));
+    Mesh->CreateSectionGroup(GroupKey, StreamSet);
+}
+```

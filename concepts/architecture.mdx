@@ -1,0 +1,148 @@
+---
+title: "Architecture Overview"
+description: "How the Realtime Mesh Component is structured: from actor component down to the render proxy, and how changes flow from the game thread to the GPU."
+---
+
+The Realtime Mesh Component (RMC) is built in distinct layers. Each layer has a single responsibility, and they communicate through a well-defined update pipeline rather than direct coupling. Understanding this layering helps you reason about where to make changes, what thread your code runs on, and why the API looks the way it does.
+
+## Layer overview
+
+```
+Actor
+└── URealtimeMeshComponent  (game thread — actor component, UMeshComponent)
+    └── URealtimeMesh / URealtimeMeshSimple  (game thread — mesh data object, UObject)
+        └── FRealtimeMesh / FRealtimeMeshSimple  (game thread — C++ implementation)
+            ├── FRealtimeMeshSharedResources  (shared state, read/write guards)
+            └── FRealtimeMeshLOD  [0..7]
+                └── FRealtimeMeshSectionGroup  [named]
+                    └── FRealtimeMeshSection  [named]
+
+            ↓  queued commands
+
+        FRealtimeMeshProxy  (render thread — scene proxy)
+            └── FRealtimeMeshLODProxy
+                └── FRealtimeMeshSectionGroupProxy
+                    ├── FRealtimeMeshVertexFactory
+                    └── FRealtimeMeshSectionProxy
+```
+
+## The component and the mesh object
+
+`URealtimeMeshComponent` is a standard `UMeshComponent` you attach to an actor. Its job is narrow: it holds a reference to a `URealtimeMesh`, reacts to bounds and render-data change events from that mesh, and creates the scene proxy.
+
+```cpp
+// URealtimeMeshComponent.h
+UCLASS(ClassGroup=(Rendering, Common), ...)
+class URealtimeMeshComponent : public UMeshComponent
+{
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Replicated, ...)
+    TObjectPtr<URealtimeMesh> RealtimeMesh;
+    ...
+};
+```
+
+The mesh data itself lives in `URealtimeMesh` (abstract) or its concrete subclass `URealtimeMeshSimple`. Because the mesh object is a `UObject` that is **decoupled from the component**, you can:
+
+- Share the same mesh data across multiple components.
+- Create and populate the mesh before attaching a component.
+- Replicate the mesh object independently of the component.
+
+```cpp
+// Initialize a simple mesh on the component
+URealtimeMeshSimple* Mesh =
+    GetRealtimeMeshComponent()->InitializeRealtimeMesh<URealtimeMeshSimple>();
+```
+
+## The C++ mesh implementation
+
+`URealtimeMesh` holds a `FRealtimeMeshPtr` — a thread-safe shared pointer to `FRealtimeMesh`, the C++ implementation class. For `URealtimeMeshSimple` the concrete type is `FRealtimeMeshSimple`.
+
+All mutable state (LODs, section groups, sections, streams, collision config) lives inside `FRealtimeMesh` and its children. The UObject wrappers exist primarily to integrate with the Unreal reflection and serialization systems.
+
+## The LOD → SectionGroup → Section hierarchy
+
+Inside `FRealtimeMesh`, mesh data is organized in a three-level hierarchy:
+
+| Level | Type | Owns |
+|---|---|---|
+| LOD | `FRealtimeMeshLOD` | One or more section groups; a screen-size threshold |
+| Section group | `FRealtimeMeshSectionGroup` | Vertex and index buffer streams; one or more sections |
+| Section | `FRealtimeMeshSection` | A render range into the parent buffers; material slot; visibility |
+
+Up to **8 LODs** are supported, matching Unreal Engine's standard LOD limit. LOD 0 is always present.
+
+Each level is addressed by a typed key:
+- `FRealtimeMeshLODKey` — wraps an `int8` index
+- `FRealtimeMeshSectionGroupKey` — LOD index + `FName`
+- `FRealtimeMeshSectionKey` — LOD index + group name + section name
+
+## Shared resources
+
+`FRealtimeMeshSharedResources` is a factory and shared-state object that all nodes in the hierarchy hold a reference to. It provides:
+
+- Read/write guards (`GetGuard()`) for thread-safe access
+- Factory methods to create concrete section, section group, LOD, and mesh instances
+- A single point for subclasses (`FRealtimeMeshSharedResourcesSimple`) to inject custom implementations
+
+All created objects are thread-safe shared pointers (`TSharedRef<T, ESPMode::ThreadSafe>`) via the `CREATE_RMC_PTR_TYPES` macro:
+
+```cpp
+using FRealtimeMeshSectionRef     = TSharedRef<FRealtimeMeshSection,      ESPMode::ThreadSafe>;
+using FRealtimeMeshSectionGroupRef = TSharedRef<FRealtimeMeshSectionGroup, ESPMode::ThreadSafe>;
+using FRealtimeMeshLODRef          = TSharedRef<FRealtimeMeshLOD,          ESPMode::ThreadSafe>;
+```
+
+## The update model
+
+All state changes on the game thread produce **queued commands** that are applied to the render-thread proxy. You never touch the proxy directly from game code.
+
+```
+Game thread                              Render thread
+──────────────────────────────────────   ─────────────────────────────
+CreateSectionGroup(Key, StreamSet)  ──►  FRealtimeMeshProxy receives
+UpdateSectionConfig(Key, Config)    ──►  buffered commands and applies
+SetCollisionConfig(Config)          ──►  them via ENQUEUE_RENDER_COMMAND
+```
+
+Most mutation methods on `URealtimeMeshSimple` return a `TFuture<ERealtimeMeshProxyUpdateStatus>`. You can attach a continuation to know when the render proxy has been updated:
+
+```cpp
+RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet)
+    .Next([](ERealtimeMeshProxyUpdateStatus Status)
+    {
+        // Proxy has been updated on the render thread
+    });
+```
+
+If you do not need a callback, you can ignore the future — the update still happens.
+
+## The render proxy
+
+`FRealtimeMeshProxy` is the scene proxy that lives on the render thread. It mirrors the game-thread hierarchy:
+
+- `FRealtimeMeshLODProxy` — one per LOD, holds screen-size data for LOD selection
+- `FRealtimeMeshSectionGroupProxy` — owns `FRealtimeMeshVertexFactory` and GPU buffer handles
+- `FRealtimeMeshSectionProxy` — describes a draw call: index range, material, visibility flags
+
+The proxy is destroyed and recreated when changes require a full proxy rebuild (static draw type section groups). Dynamic draw type groups can update their data in-place, avoiding the more expensive recreation path.
+
+<Note>
+The proxy destructor uses `FRealtimeMeshRenderThreadDeleter` to ensure the object is always deleted on the render thread, even if the last shared-pointer reference drops on the game thread.
+</Note>
+
+## Summary of responsibilities
+
+<AccordionGroup>
+  <Accordion title="URealtimeMeshComponent">
+    Actor component. Binds to mesh events (bounds changed, render data changed, collision updated). Creates the scene proxy. Handles material overrides and replication.
+  </Accordion>
+  <Accordion title="URealtimeMesh / URealtimeMeshSimple">
+    UObject wrapper. Exposes Blueprint-callable API. Owns the `UBodySetup` for collision. Broadcasts events to components.
+  </Accordion>
+  <Accordion title="FRealtimeMesh / FRealtimeMeshSimple">
+    C++ implementation. Manages the LOD tree, streams, collision state, and the render command queue. Not directly accessible from Blueprint.
+  </Accordion>
+  <Accordion title="FRealtimeMeshProxy (render thread)">
+    Scene proxy. Receives buffered commands from the game thread and applies them to GPU resources. Never accessed directly from game code.
+  </Accordion>
+</AccordionGroup>

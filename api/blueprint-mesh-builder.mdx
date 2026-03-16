@@ -1,0 +1,304 @@
+---
+title: "Blueprint Mesh Builder"
+description: "Blueprint-accessible classes for building mesh data at runtime: URealtimeMeshLocalBuilder, URealtimeMeshStreamSet, and URealtimeMeshStream."
+---
+
+## Overview
+
+The Blueprint mesh builder layer wraps the C++ `TRealtimeMeshBuilderLocal` template in UObject classes that can be used directly from Blueprint graphs. The key types are:
+
+| Class | Role |
+|---|---|
+| `URealtimeMeshLocalBuilder` | High-level builder — manages all streams, adds vertices and triangles |
+| `URealtimeMeshStreamSet` | Blueprint-exposed `FRealtimeMeshStreamSet` wrapper |
+| `URealtimeMeshStream` | Blueprint-exposed single-stream wrapper with typed read/write accessors |
+| `URealtimeMeshStreamPool` | Object pool for reusing streams, stream sets, and builders |
+
+---
+
+## ERealtimeMeshSimpleStreamType
+
+Specifies the element type of a single stream.
+
+| Value | Description |
+|---|---|
+| `Unknown` | Unset |
+| `Int16` | Signed 16-bit integer |
+| `UInt16` | Unsigned 16-bit integer |
+| `Int32` | Signed 32-bit integer |
+| `UInt32` | Unsigned 32-bit integer |
+| `Float` | 32-bit float |
+| `Vector2` | Two 32-bit floats (`FVector2D`) |
+| `Vector3` | Three 32-bit floats (`FVector`) |
+| `HalfVector2` | Two 16-bit half-floats (`FVector2DHalf`) |
+| `PackedNormal` | 8-bit-per-channel packed normal (`FPackedNormal`) |
+| `PackedRGBA16N` | 16-bit-per-channel packed normal (`FPackedRGBA16N`) |
+| `Triangle16` | Triangle with three `uint16` indices |
+| `Triangle32` | Triangle with three `uint32` indices |
+
+---
+
+## ERealtimeMeshSimpleStreamConfig
+
+Convenience enum for selecting precision of optional streams.
+
+| Value | Description |
+|---|---|
+| `None` | Stream disabled |
+| `Normal` | Normal precision (half-float UVs, 8-bit normals) |
+| `HighPrecision` | High precision (full-float UVs, 16-bit normals) |
+
+---
+
+## FRealtimeMeshBasicVertex
+
+A Blueprint-friendly vertex struct that bundles all common per-vertex attributes.
+
+```cpp
+struct FRealtimeMeshBasicVertex
+{
+    FVector     Position  = FVector::Zero();
+    FVector     Normal    = FVector::UnitZ();
+    FVector     Tangent   = FVector::UnitX();
+    FVector     Binormal  = FVector::UnitY();
+    FLinearColor Color    = FLinearColor::Transparent;
+    FVector2D   UV0       = FVector2D::Zero();
+    FVector2D   UV1       = FVector2D::Zero();
+    FVector2D   UV2       = FVector2D::Zero();
+    FVector2D   UV3       = FVector2D::Zero();
+};
+```
+
+<Note>
+Only the fields that correspond to enabled streams are written to the buffer. Fields for disabled streams are silently ignored.
+</Note>
+
+---
+
+## URealtimeMeshLocalBuilder
+
+Blueprint wrapper around `TRealtimeMeshBuilderLocal<void, void, void, 1, void>`. All methods return `URealtimeMeshLocalBuilder*` (the builder itself) for chaining.
+
+### Initialize
+
+Call this before adding any geometry. Returns the builder for chaining.
+
+<ParamField path="body.WantedTangents" type="ERealtimeMeshSimpleStreamConfig" default="Normal">
+  Precision for the tangent/normal stream.
+</ParamField>
+<ParamField path="body.WantedTexCoords" type="ERealtimeMeshSimpleStreamConfig" default="Normal">
+  Precision for the UV stream.
+</ParamField>
+<ParamField path="body.bWants32BitIndices" type="bool" default="false">
+  Use 32-bit indices. Required when vertex count exceeds 65 535.
+</ParamField>
+<ParamField path="body.WantedPolyGroupType" type="ERealtimeMeshSimpleStreamConfig" default="None">
+  Enable per-triangle poly-group stream.
+</ParamField>
+<ParamField path="body.bWantsColors" type="bool" default="true">
+  Enable the vertex colour stream.
+</ParamField>
+<ParamField path="body.WantedTexCoordChannels" type="int32" default="1">
+  Number of UV channels (1–4).
+</ParamField>
+<ParamField path="body.bKeepExistingData" type="bool" default="true">
+  When `true`, existing stream data is preserved during re-initialization.
+</ParamField>
+
+```cpp
+Builder->Initialize(
+    ERealtimeMeshSimpleStreamConfig::Normal,      // tangents
+    ERealtimeMeshSimpleStreamConfig::Normal,      // UVs
+    false,                                        // 16-bit indices
+    ERealtimeMeshSimpleStreamConfig::None,        // no poly groups
+    true,                                         // vertex colours
+    1                                             // one UV channel
+);
+```
+
+### Enabling / disabling optional streams
+
+```cpp
+// Tangents
+Builder->EnableTangents(/*bUseHighPrecision=*/false);
+Builder->DisableTangents();
+
+// Colours
+Builder->EnableColors();
+Builder->DisableColors();
+
+// UV coordinates
+Builder->EnableTexCoords(/*NumChannels=*/2, /*bUseHighPrecision=*/false);
+Builder->DisableTexCoords();
+
+// Depth-only triangles
+Builder->EnableDepthOnlyTriangles(/*bUse32BitIndices=*/false);
+Builder->DisableDepthOnlyTriangles();
+
+// Per-triangle poly groups
+Builder->EnablePolyGroups(/*bUse32BitIndices=*/false);
+Builder->DisablePolyGroups();
+```
+
+### AddVertex
+
+Append a vertex and return its index.
+
+<ParamField path="body.Builder" type="URealtimeMeshLocalBuilder*" required>
+  The builder (pass the same object you're calling from).
+</ParamField>
+<ParamField path="body.Vertex" type="FRealtimeMeshBasicVertex" required>
+  All vertex attributes.
+</ParamField>
+
+**Returns** `int32` — the new vertex index.
+
+### EditVertex
+
+Overwrite individual attributes of an existing vertex. Only attributes whose corresponding `bWrite*` flag is `true` are touched.
+
+<ParamField path="body.Index" type="int32" required>
+  Vertex index to edit.
+</ParamField>
+<ParamField path="body.Position" type="FVector">
+  New position.
+</ParamField>
+<ParamField path="body.bWritePosition" type="bool" default="false">
+  Apply the position value.
+</ParamField>
+*(Similar `bWrite*` flags exist for Normal, Tangent, Color, UV0–UV3)*
+
+### GetVertex
+
+Read all attributes of a vertex into output variables.
+
+### AddTriangle (without poly group)
+
+<ParamField path="body.Builder" type="URealtimeMeshLocalBuilder*" required>
+  The builder.
+</ParamField>
+<ParamField path="body.UV0" type="int32" required>
+  First vertex index.
+</ParamField>
+<ParamField path="body.UV1" type="int32" required>
+  Second vertex index.
+</ParamField>
+<ParamField path="body.UV2" type="int32" required>
+  Third vertex index.
+</ParamField>
+
+**Returns** `int32` — the new triangle index.
+
+### AddTriangle (with poly group)
+
+Same as above with an additional `PolyGroupIndex` parameter.
+
+<ParamField path="body.PolyGroupIndex" type="int32" default="0">
+  Poly-group (material slot) for this triangle.
+</ParamField>
+
+### SetTriangle / GetTriangle
+
+Overwrite or read a triangle at a specific index.
+
+### GetStreamSet
+
+Return the underlying `URealtimeMeshStreamSet*`. Use this to pass the data to a Realtime Mesh.
+
+---
+
+## URealtimeMeshStreamSet
+
+Blueprint-exposed wrapper for `FRealtimeMeshStreamSet`.
+
+| Method | Description |
+|---|---|
+| `AddStream(Stream)` | Add a `URealtimeMeshStream` to the set |
+| `RemoveStream(StreamKey)` | Remove a stream by key |
+| `Reset()` | Clear all streams |
+| `MakeLocalMeshBuilder(...)` | Create a `URealtimeMeshLocalBuilder` over this stream set |
+
+---
+
+## URealtimeMeshStream
+
+Blueprint-exposed wrapper for a single `FRealtimeMeshStream`. Provides typed add/set/get methods.
+
+### Size management
+
+| Method | Description |
+|---|---|
+| `GetNum(Builder)` | Total element count |
+| `IsEmpty(Builder)` | True when count is zero |
+| `Reserve(Builder, N)` | Pre-allocate capacity |
+| `SetNumUninitialized(Builder, N)` | Resize without initializing |
+| `SetNumZeroed(Builder, N)` | Resize and zero-fill new elements |
+| `Empty(Builder, ExpectedSize)` | Clear to zero elements |
+| `Shrink(Builder)` | Release excess capacity |
+
+### Adding elements
+
+| Method | Signature | Description |
+|---|---|---|
+| `AddInt` | `(Builder, Row, Value) → int32` | Append an integer element |
+| `AddFloat` | `(Builder, Row, Value) → int32` | Append a float element |
+| `AddVector2` | `(Builder, Row, Value) → int32` | Append a `FVector2D` |
+| `AddVector3` | `(Builder, Row, Value) → int32` | Append a `FVector` |
+| `AddVector4` | `(Builder, Row, Value) → int32` | Append a `FVector4` |
+
+### Setting elements by index
+
+| Method | Signature |
+|---|---|
+| `SetInt` | `(Builder, Row, Index, Value)` |
+| `SetFloat` | `(Builder, Row, Index, Value)` |
+| `SetVector2` | `(Builder, Row, Index, Value)` |
+| `SetVector3` | `(Builder, Row, Index, Value)` |
+| `SetVector4` | `(Builder, Row, Index, Value)` |
+
+### Getting elements by index
+
+| Method | Returns |
+|---|---|
+| `GetInt(Builder, Row, Index)` | `int32` |
+| `GetFloat(Builder, Row, Index)` | `float` |
+| `GetVector2(Builder, Row, Index)` | `FVector2D` |
+| `GetVector3(Builder, Row, Index)` | `FVector` |
+| `GetVector4(Builder, Row, Index)` | `FVector4` |
+
+---
+
+## URealtimeMeshStreamPool
+
+An object pool that avoids reallocating streams on every tick. Request a stream (or builder) from the pool, use it, then return it when done.
+
+| Method | Description |
+|---|---|
+| `RequestStream(StreamKey, StreamType, NumElements)` | Get a `URealtimeMeshStream` |
+| `ReturnStream(Stream)` | Return a stream to the pool |
+| `RequestStreamSet()` | Get a `URealtimeMeshStreamSet` |
+| `ReturnStreamSet(StreamSet)` | Return a stream set |
+| `RequestMeshBuilder()` | Get a `URealtimeMeshLocalBuilder` |
+| `ReturnMeshBuilder(Builder)` | Return a builder |
+| `ReturnAllStreams()` | Return everything to the pool |
+| `FreeAllStreams()` | Return everything and allow GC |
+
+<Tip>
+Use a stream pool when updating meshes every tick. Reusing allocations avoids GC pressure and reduces hitches.
+</Tip>
+
+---
+
+## Blueprint usage example
+
+```
+// In EventGraph / Tick:
+[MakeRealtimeMeshLocalBuilder] → Builder
+    Initialize(Normal, Normal, false, None, true, 1)
+    AddVertex((0,0,0), Normal=(0,0,1), UV0=(0,0)) → V0
+    AddVertex((100,0,0), Normal=(0,0,1), UV0=(1,0)) → V1
+    AddVertex((0,100,0), Normal=(0,0,1), UV0=(0,1)) → V2
+    AddTriangle(V0, V1, V2)
+[GetStreamSet] → StreamSet
+[CreateSectionGroup GroupKey StreamSet]
+```

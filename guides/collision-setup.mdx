@@ -1,0 +1,128 @@
+---
+title: "Setting Up Collision"
+description: "Configure simple collision shapes and complex triangle-mesh collision for Realtime Mesh Component, including async update patterns."
+---
+
+RMC supports two collision modes that can be used independently or together:
+
+- **Simple collision** — lightweight primitive shapes (spheres, boxes, capsules, convex hulls) used for fast overlap and sweep tests.
+- **Complex collision** — triangle-accurate collision built from the render mesh or from a separate geometry set.
+
+## Simple collision
+
+Simple collision is defined by populating an `FRealtimeMeshSimpleGeometry` struct and submitting it with `SetSimpleGeometry`.
+
+### Adding primitive shapes
+
+```cpp
+FRealtimeMeshSimpleGeometry SimpleGeometry;
+
+// Sphere
+FRealtimeMeshCollisionSphere Sphere;
+Sphere.Center = FVector3f(0, 0, 50);
+Sphere.Radius = 60.0f;
+Sphere.Name   = FName("MainSphere");
+SimpleGeometry.Spheres.Add(Sphere);
+
+// Box
+FRealtimeMeshCollisionBox Box;
+Box.Center     = FVector3f::ZeroVector;
+Box.Rotation   = FRotator3f::ZeroRotator;
+Box.Extents    = FVector3f(50, 50, 50);
+Box.Name       = FName("BaseBox");
+SimpleGeometry.Boxes.Add(Box);
+
+// Capsule
+FRealtimeMeshCollisionCapsule Capsule;
+Capsule.Center = FVector3f(0, 0, 0);
+Capsule.Radius = 30.0f;
+Capsule.Length = 100.0f;
+Capsule.Name   = FName("BodyCapsule");
+SimpleGeometry.Capsules.Add(Capsule);
+
+// Convex hull
+FRealtimeMeshCollisionConvex Convex;
+Convex.Vertices = { /* array of FVector3f */ };
+Convex.Name     = FName("HullShape");
+SimpleGeometry.ConvexHulls.Add(Convex);
+
+// Submit — returns a TFuture resolved when the physics body updates
+RealtimeMesh->SetSimpleGeometry(SimpleGeometry);
+```
+
+<Note>
+For Blueprint use, `URealtimeMeshSimpleGeometryFunctionLibrary` provides `AddSphere`, `AddBox`, `AddCapsule`, `AddConvex`, and matching remove/update helpers.
+</Note>
+
+## Complex collision from the render mesh
+
+Complex collision uses the triangle data already in the render streams. Enable it per-section when calling `UpdateSectionConfig` by passing `bShouldCreateCollision = true`:
+
+```cpp
+RealtimeMesh->UpdateSectionConfig(
+    PolyGroup0SectionKey,
+    FRealtimeMeshSectionConfig(0),
+    /*bShouldCreateCollision=*/ true);
+```
+
+Alternatively, pass the flag when calling `CreateSection` directly:
+
+```cpp
+RealtimeMesh->CreateSection(
+    SectionKey,
+    FRealtimeMeshSectionConfig(0),
+    StreamRange,
+    /*bShouldCreateCollision=*/ true);
+```
+
+### Collision configuration flags
+
+`FRealtimeMeshCollisionConfiguration` controls how the physics body is constructed:
+
+```cpp
+FRealtimeMeshCollisionConfiguration CollisionConfig;
+CollisionConfig.bUseComplexAsSimpleCollision = true;  // use trimesh for simple queries
+
+RealtimeMesh->SetCollisionConfig(CollisionConfig);
+```
+
+## Async collision updates
+
+All collision-modifying calls return a `TFuture<ERealtimeMeshCollisionUpdateResult>`. Use `.Next()` for a non-blocking callback or `.Get()` to block the calling thread:
+
+```cpp
+// Non-blocking callback
+RealtimeMesh->SetSimpleGeometry(SimpleGeometry)
+    .Next([](ERealtimeMeshCollisionUpdateResult Result)
+    {
+        if (Result == ERealtimeMeshCollisionUpdateResult::Updated)
+        {
+            UE_LOG(LogTemp, Log, TEXT("Collision updated successfully."));
+        }
+    });
+
+// Blocking wait (use sparingly — stalls the calling thread)
+ERealtimeMeshCollisionUpdateResult Result =
+    RealtimeMesh->SetCollisionConfig(CollisionConfig).Get();
+```
+
+<Warning>
+Calling `.Get()` on the game thread will stall it until the physics cook completes. Use `.Next()` in production code to avoid frame hitches.
+</Warning>
+
+## Custom complex mesh geometry
+
+For cases where collision should differ from the rendered mesh — for example, a lower-poly approximation — provide a separate `FRealtimeMeshComplexGeometry`:
+
+```cpp
+FRealtimeMeshComplexGeometry ComplexGeometry;
+// Populate ComplexGeometry.Meshes with FRealtimeMeshCollisionMesh entries
+
+// Submit as the authoritative collision geometry
+RealtimeMesh->SetCustomComplexMeshGeometry(ComplexGeometry);
+
+// Clear it later if you want to revert to render-mesh collision
+RealtimeMesh->ClearCustomComplexMeshGeometry();
+```
+
+`SetCustomComplexMeshGeometry` overrides any section-level collision flags for complex collision. Simple collision shapes are unaffected.

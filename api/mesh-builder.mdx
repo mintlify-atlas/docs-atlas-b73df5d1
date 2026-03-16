@@ -1,0 +1,297 @@
+---
+title: "Mesh Builders"
+description: "Typed C++ helpers for constructing FRealtimeMeshStreamSet data. Covers TRealtimeMeshBuilderLocal and TRealtimeMeshStreamBuilder."
+---
+
+## Overview
+
+The mesh builder layer provides strongly-typed, compile-time-checked helpers that write into a `FRealtimeMeshStreamSet` without you having to manage raw byte offsets. Two main templates are available:
+
+| Template | Purpose |
+|---|---|
+| `TRealtimeMeshBuilderLocal` | High-level builder for the standard vertex layout (position + tangents + UVs + color + indices) |
+| `TRealtimeMeshStreamBuilder` | Low-level builder for a single stream with a known storage type |
+| `TRealtimeMeshStridedStreamBuilder` | Low-level builder with sub-stream element access |
+
+---
+
+## TRealtimeMeshBuilderLocal
+
+```cpp
+template <
+    typename IndexType         = uint32,
+    typename TangentElementType = FPackedNormal,
+    typename TexCoordElementType = FVector2DHalf,
+    int32    NumTexCoords      = 1,
+    typename PolyGroupIndexType = uint16
+>
+struct TRealtimeMeshBuilderLocal;
+```
+
+The builder takes ownership of a `FRealtimeMeshStreamSet` reference and manages all stream creation.
+
+### Template parameters
+
+| Parameter | Common choices | Notes |
+|---|---|---|
+| `IndexType` | `uint16`, `uint32`, `void` | `uint16` is more memory-efficient; `uint32` supports >65k vertices. Use `void` for dynamic/runtime selection. |
+| `TangentElementType` | `FPackedNormal`, `FPackedRGBA16N`, `void` | `FPackedNormal` = 8-bit per component; `FPackedRGBA16N` = 16-bit (high precision). Use `void` for dynamic selection. |
+| `TexCoordElementType` | `FVector2DHalf`, `FVector2f`, `void` | `FVector2DHalf` = 16-bit half float; `FVector2f` = 32-bit full precision. Use `void` for dynamic selection. |
+| `NumTexCoords` | `1`–`8` | Number of UV channels baked into the stream layout. |
+| `PolyGroupIndexType` | `uint8`, `uint16`, `uint32`, `void` | Index type used for per-triangle material / poly-group IDs. |
+
+### Common type combinations
+
+| Use case | IndexType | TangentElementType | TexCoordElementType | NumTexCoords |
+|---|---|---|---|---|
+| Default (balanced) | `uint16` | `FPackedNormal` | `FVector2DHalf` | `1` |
+| High precision | `uint32` | `FPackedRGBA16N` | `FVector2f` | `2` |
+| Minimal (no tangents, no UVs) | `uint16` | `void` | `void` | `1` |
+| Dynamic at runtime | `void` | `void` | `void` | `1` |
+
+### Construction
+
+```cpp
+FRealtimeMeshStreamSet StreamSet;
+
+// Builder attaches to an existing (possibly empty) stream set.
+TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+```
+
+---
+
+## Enabling optional streams
+
+Position and Triangles are always present. All other streams are optional and must be explicitly enabled.
+
+### EnableTangents / DisableTangents
+
+```cpp
+// Enable with the type inferred from the template parameter
+Builder.EnableTangents();
+
+// Enable with an explicit element type (for void builders)
+Builder.EnableTangents(GetRealtimeMeshDataElementType<FPackedNormal>());
+
+// Enable high-precision tangents
+Builder.EnableTangents<FPackedRGBA16N>();
+
+Builder.DisableTangents();
+```
+
+### EnableTexCoords / DisableTexCoords
+
+```cpp
+Builder.EnableTexCoords();                    // uses template default
+Builder.EnableTexCoords(2);                   // two UV channels
+Builder.EnableTexCoords<FVector2f>(2);        // full-precision, two channels
+Builder.DisableTexCoords();
+```
+
+### EnableColors / DisableColors
+
+```cpp
+Builder.EnableColors();
+Builder.DisableColors();
+```
+
+### EnablePolyGroups / DisablePolyGroups
+
+```cpp
+Builder.EnablePolyGroups();                   // per-triangle material index
+Builder.EnablePolyGroups<uint8>();            // compact 8-bit indices
+Builder.DisablePolyGroups();
+```
+
+### EnableDepthOnlyTriangles / DisableDepthOnlyTriangles
+
+```cpp
+Builder.EnableDepthOnlyTriangles();
+Builder.DisableDepthOnlyTriangles();
+```
+
+---
+
+## Vertex methods
+
+### AddVertex
+
+```cpp
+// Appends a zeroed row and returns a chaining vertex builder
+VertexBuilder AddVertex();
+
+// Appends a vertex at the given position
+VertexBuilder AddVertex(const FVector3f& InPosition);
+```
+
+The returned `VertexBuilder` supports chained calls:
+
+```cpp
+int32 VertexIndex = Builder.AddVertex(FVector3f(0, 0, 0))
+    .SetNormalAndTangent(FVector3f::ZAxisVector, FVector3f::XAxisVector)
+    .SetTexCoord(FVector2f(0.5f, 0.5f))
+    .SetColor(FColor::White)
+    .GetIndex(); // returns the index of the new vertex
+```
+
+### SetPosition / GetPosition
+
+<ParamField path="body.VertIdx" type="int32" required>
+  Zero-based vertex index.
+</ParamField>
+<ParamField path="body.Position" type="FVector3f" required>
+  World-space position.
+</ParamField>
+
+```cpp
+Builder.SetPosition(0, FVector3f(0, 0, 100));
+FVector3f Pos = Builder.GetPosition(0);
+```
+
+### SetNormal / SetTangent / SetNormalAndTangent / SetTangents
+
+```cpp
+// Set only the normal (stored in tangent stream element 1)
+Builder.SetNormal(VertIdx, FVector3f::ZAxisVector);
+
+// Set only the tangent (stored in tangent stream element 0)
+Builder.SetTangent(VertIdx, FVector3f::XAxisVector);
+
+// Set both in one call — binormal sign is computed automatically
+Builder.SetNormalAndTangent(VertIdx, Normal, Tangent, /*bFlipBinormal=*/false);
+
+// Set all three vectors explicitly (binormal is used to compute the sign bit)
+Builder.SetTangents(VertIdx, Normal, Binormal, Tangent);
+```
+
+<Warning>
+These methods require tangents to be enabled first via `EnableTangents()`. Calling them on a builder with tangents disabled will assert at runtime.
+</Warning>
+
+### SetTexCoord / GetTexCoord
+
+```cpp
+Builder.SetTexCoord(VertIdx, /*TexCoordIdx=*/0, FVector2f(0.5f, 0.5f));
+FVector2f UV = Builder.GetTexCoord(VertIdx, 0);
+```
+
+### SetColor / GetColor
+
+```cpp
+Builder.SetColor(VertIdx, FColor::Red);
+Builder.SetColor(VertIdx, FLinearColor(1, 0, 0, 1)); // converts to FColor internally
+FColor C = Builder.GetColor(VertIdx);
+```
+
+### ReserveNumVertices / ReserveAdditionalVertices
+
+```cpp
+Builder.ReserveNumVertices(1000);       // reserve total capacity
+Builder.ReserveAdditionalVertices(100); // grow by this amount
+```
+
+---
+
+## Triangle methods
+
+### AddTriangle
+
+```cpp
+// Without poly group
+int32 TriIndex = Builder.AddTriangle(V0, V1, V2);
+int32 TriIndex = Builder.AddTriangle(TIndex3<uint32>(V0, V1, V2));
+
+// With poly group / material index
+int32 TriIndex = Builder.AddTriangle(V0, V1, V2, /*MaterialIndex=*/1);
+```
+
+### SetTriangle
+
+```cpp
+Builder.SetTriangle(TriIndex, V0, V1, V2);
+Builder.SetTriangle(TriIndex, V0, V1, V2, MaterialIndex);
+```
+
+### ReserveNumTriangles / ReserveAdditionalTriangles
+
+```cpp
+Builder.ReserveNumTriangles(500);
+Builder.ReserveAdditionalTriangles(50);
+```
+
+---
+
+## TRealtimeMeshStreamBuilder
+
+For direct, low-level access to a single stream:
+
+```cpp
+template<typename InAccessType, typename InBufferType = InAccessType>
+using TRealtimeMeshStreamBuilder = TRealtimeMeshStreamBuilderBase<InAccessType, InBufferType, false>;
+```
+
+`InterfaceType` is the type you read/write in C++ code. `StorageType` is what's physically stored in the buffer. Automatic conversion between them is applied where possible.
+
+### Key methods
+
+| Method | Description |
+|---|---|
+| `Add(const AccessType& Entry)` | Append one element, return its index |
+| `Set(int32 Index, const AccessType& Entry)` | Overwrite a specific row |
+| `Get(int32 Index)` | Read a specific row (returns a row accessor) |
+| `Reserve(int32 N)` | Pre-allocate capacity |
+| `Num()` | Number of elements |
+| `IsEmpty()` | True when empty |
+| `Append(TArrayView<const AccessType>)` | Append a range |
+| `SetRange(int32 Start, TArrayView<const AccessType>)` | Overwrite a range |
+
+### TRealtimeMeshStridedStreamBuilder
+
+Like `TRealtimeMeshStreamBuilder` but allows sub-element (strided) access. Used internally by the tangent and UV streams where multiple elements share one buffer row.
+
+```cpp
+template<typename InAccessType, typename InBufferType = InAccessType>
+using TRealtimeMeshStridedStreamBuilder = TRealtimeMeshStreamBuilderBase<InAccessType, InBufferType, true>;
+```
+
+---
+
+## Complete example
+
+```cpp
+#include "Interface/Core/RealtimeMeshBuilder.h"
+
+void BuildTriangle(URealtimeMeshSimple* Mesh)
+{
+    FRealtimeMeshStreamSet StreamSet;
+    TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+    Builder.EnableTangents();
+    Builder.EnableTexCoords();
+    Builder.EnableColors();
+    Builder.EnablePolyGroups();
+
+    Builder.ReserveNumVertices(3);
+    Builder.ReserveNumTriangles(1);
+
+    int32 V0 = Builder.AddVertex(FVector3f(0,   0,   0))
+        .SetNormalAndTangent(FVector3f::ZAxisVector, FVector3f::XAxisVector)
+        .SetTexCoord(FVector2f(0, 0))
+        .SetColor(FColor::Red)
+        .GetIndex();
+
+    int32 V1 = Builder.AddVertex(FVector3f(100, 0,   0))
+        .SetNormalAndTangent(FVector3f::ZAxisVector, FVector3f::XAxisVector)
+        .SetTexCoord(FVector2f(1, 0))
+        .GetIndex();
+
+    int32 V2 = Builder.AddVertex(FVector3f(0,   100, 0))
+        .SetNormalAndTangent(FVector3f::ZAxisVector, FVector3f::XAxisVector)
+        .SetTexCoord(FVector2f(0, 1))
+        .GetIndex();
+
+    Builder.AddTriangle(V0, V1, V2, /*MaterialSlot=*/0);
+
+    const FRealtimeMeshSectionGroupKey GroupKey = FRealtimeMeshSectionGroupKey::Create(0, FName("MyGroup"));
+    Mesh->CreateSectionGroup(GroupKey, StreamSet);
+}
+```

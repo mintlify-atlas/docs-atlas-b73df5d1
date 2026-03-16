@@ -1,0 +1,170 @@
+---
+title: "Level of Detail (LOD)"
+description: "How RMC LODs work, how to add them, configure screen-size thresholds, and a real example showing four LODs with independent geometry."
+---
+
+Level of detail (LOD) reduces rendering cost for distant objects by swapping in progressively simpler geometry as the object occupies a smaller portion of the screen. RMC supports the same LOD system as Unreal Engine's static mesh pipeline.
+
+## Key facts
+
+<CardGroup cols={2}>
+  <Card title="Up to 8 LODs" icon="layers">
+    RMC follows UE's standard limit of 8 LODs (indices 0–7). LOD 0 is always present and is the highest-detail representation.
+  </Card>
+  <Card title="Screen-size thresholds" icon="eye">
+    Transitions are driven by the fraction of the screen the object occupies, not by distance. This makes LODs behave consistently regardless of FOV or resolution.
+  </Card>
+  <Card title="Independent section groups" icon="object-group">
+    Each LOD has its own section groups and sections. A LOD can have a completely different topology, vertex count, and material layout from any other LOD.
+  </Card>
+  <Card title="Dynamic at runtime" icon="bolt">
+    LODs can be added, removed, or reconfigured at runtime using the same async future API as other RMC operations.
+  </Card>
+</CardGroup>
+
+## FRealtimeMeshLODConfig
+
+Each LOD is configured with an `FRealtimeMeshLODConfig`:
+
+```cpp
+struct FRealtimeMeshLODConfig
+{
+    bool  bIsVisible;  // Whether this LOD is eligible to be selected
+    float ScreenSize;  // Screen-size threshold at which this LOD becomes active
+};
+```
+
+`ScreenSize` is a value in the `[0, 1]` range representing the fraction of the screen height the object's bounding sphere occupies. LOD 0 should have the largest `ScreenSize` value (e.g. `0.75`), and each subsequent LOD a smaller one. When the rendered object drops below a LOD's `ScreenSize`, the engine switches to that LOD.
+
+<Note>
+LOD 0 is always created automatically. Its `ScreenSize` is set by calling `UpdateLODConfig`, not by `AddLOD`.
+</Note>
+
+## Setting up LOD 0
+
+```cpp
+URealtimeMeshSimple* RealtimeMesh =
+    GetRealtimeMeshComponent()->InitializeRealtimeMesh<URealtimeMeshSimple>();
+
+// LOD 0 exists already; set its screen-size threshold
+RealtimeMesh->UpdateLODConfig(0, FRealtimeMeshLODConfig(0.75f));
+```
+
+## Adding additional LODs
+
+Call `AddLOD` for each LOD beyond LOD 0, passing the desired `ScreenSize`:
+
+```cpp
+// Add LOD 1 at screen size 0.5
+FRealtimeMeshLODKey LOD1Key = RealtimeMesh->AddLOD(FRealtimeMeshLODConfig(0.5f));
+
+// Add LOD 2 at screen size 0.25
+FRealtimeMeshLODKey LOD2Key = RealtimeMesh->AddLOD(FRealtimeMeshLODConfig(0.25f));
+```
+
+LODs are always added in order. The returned `FRealtimeMeshLODKey` is just a typed wrapper around the LOD index.
+
+## Removing the last LOD
+
+```cpp
+RealtimeMesh->RemoveTrailingLOD();
+```
+
+Only the trailing (highest-index) LOD can be removed. You cannot remove LOD 0.
+
+## Updating LOD configuration
+
+```cpp
+RealtimeMesh->UpdateLODConfig(LODKey, FRealtimeMeshLODConfig(0.3f));
+```
+
+## Building geometry for each LOD
+
+Each LOD gets its own section group key, which encodes the LOD index:
+
+```cpp
+// Section group in LOD 0
+FRealtimeMeshSectionGroupKey LOD0Group =
+    FRealtimeMeshSectionGroupKey::Create(0, FName("Body"));
+
+// Section group in LOD 1 (same name, different LOD index)
+FRealtimeMeshSectionGroupKey LOD1Group =
+    FRealtimeMeshSectionGroupKey::Create(1, FName("Body"));
+```
+
+You upload stream data to each LOD group independently. LODs share no geometry data.
+
+## Complete example: four LODs
+
+The following is drawn from `RealtimeMeshLODExample.cpp`. Each LOD renders the same box at a different rotation so the transition is immediately visible during testing:
+
+```cpp
+URealtimeMeshSimple* RealtimeMesh =
+    GetRealtimeMeshComponent()->InitializeRealtimeMesh<URealtimeMeshSimple>();
+
+RealtimeMesh->SetupMaterialSlot(0, "PrimaryMaterial");
+
+// Configure LOD 0 — visible down to 75% of screen
+RealtimeMesh->UpdateLODConfig(0, FRealtimeMeshLODConfig(0.75f));
+
+FColor    Colors[4]     = { FColor::White, FColor::Blue, FColor::Red, FColor::Green };
+FTransform3f Transforms[4] = {
+    FTransform3f::Identity,
+    FTransform3f(FRotator3f(0.0f, 45.0f, 0.0f)),
+    FTransform3f(FRotator3f(0.0f, 90.0f, 45.0f)),
+    FTransform3f(FRotator3f(45.0f, 135.0f, 0.0f))
+};
+
+for (int32 LODIndex = 0; LODIndex < 4; LODIndex++)
+{
+    // Add LODs 1, 2, 3 — each at half the screen size of the previous
+    if (LODIndex > 0)
+    {
+        RealtimeMesh->AddLOD(FRealtimeMeshLODConfig(FMath::Pow(0.5f, LODIndex)));
+    }
+
+    FRealtimeMeshStreamSet StreamSet;
+    TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 2> Builder(StreamSet);
+    Builder.EnableTangents();
+    Builder.EnableTexCoords();
+    Builder.EnableColors();
+    Builder.EnablePolyGroups();
+
+    URealtimeMeshBasicShapeTools::AppendBoxMesh(
+        StreamSet,
+        FVector3f(100.0f, 100.0f, 100.0f),
+        Transforms[LODIndex],
+        0,
+        Colors[LODIndex]);
+
+    const FRealtimeMeshSectionGroupKey GroupKey =
+        FRealtimeMeshSectionGroupKey::Create(LODIndex, FName("TestBox"));
+
+    const FRealtimeMeshSectionKey PG0Key =
+        FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+
+    RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet);
+    RealtimeMesh->UpdateSectionConfig(PG0Key, FRealtimeMeshSectionConfig(0));
+}
+```
+
+The resulting screen-size thresholds for this example:
+
+| LOD | ScreenSize | Poly group color |
+|---|---|---|
+| 0 | 0.75 | White |
+| 1 | 0.5 | Blue |
+| 2 | 0.25 | Red |
+| 3 | 0.125 | Green |
+
+## LOD selection behavior
+
+Unreal Engine evaluates LOD selection once per frame per component using the component's projected screen size. The engine selects the LOD with the largest `ScreenSize` value that is still smaller than the current projected size.
+
+<Tip>
+If you want to force a specific LOD regardless of screen size, you can set `FRealtimeMeshConfig::ForcedLOD` on the mesh. A value of `INDEX_NONE` (the default) allows normal LOD selection.
+</Tip>
+
+<Warning>
+Do not configure LODs with overlapping or out-of-order `ScreenSize` values. The LOD system expects values in strictly descending order from LOD 0 to the last LOD.
+</Warning>

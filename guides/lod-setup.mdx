@@ -1,0 +1,170 @@
+---
+title: "Setting Up LODs"
+description: "Create a mesh with multiple Levels of Detail (LODs) using URealtimeMeshSimple, controlling screen-size thresholds and per-LOD geometry."
+---
+
+Levels of Detail (LODs) reduce rendering cost at distance by substituting lower-complexity geometry. `URealtimeMeshSimple` supports multiple LODs; each LOD contains its own section groups and is activated based on a screen-size threshold.
+
+<Note>
+LOD 0 is always present and represents the highest-detail version. You only need to call `AddLOD` for LOD indices 1 and above.
+</Note>
+
+<Steps>
+
+<Step title="Initialize the mesh and configure LOD 0">
+
+LOD 0 is created automatically when you initialize `URealtimeMeshSimple`. Call `UpdateLODConfig` to set its screen-size threshold — the proportion of the screen height at which this LOD is active.
+
+```cpp
+URealtimeMeshSimple* RealtimeMesh =
+    GetRealtimeMeshComponent()->InitializeRealtimeMesh<URealtimeMeshSimple>();
+
+RealtimeMesh->SetupMaterialSlot(0, "PrimaryMaterial");
+RealtimeMesh->UpdateLODConfig(0, FRealtimeMeshLODConfig(0.75));
+```
+
+`FRealtimeMeshLODConfig(screenSize)` takes a value in `[0, 1]` where `1.0` means "fill the full screen height". A value of `0.75` means LOD 0 is used when the mesh occupies at least 75 % of screen height.
+
+</Step>
+
+<Step title="Define per-LOD transforms and colors">
+
+This example uses four LODs, each rendering a box at a progressively different rotation so the LOD transitions are immediately visible:
+
+```cpp
+FColor Colors[4] = { FColor::White, FColor::Blue, FColor::Red, FColor::Green };
+FTransform3f Transforms[4] = {
+    FTransform3f::Identity,
+    FTransform3f(FRotator3f(0.0f, 45.0f, 0.0f)),
+    FTransform3f(FRotator3f(0.0f, 90.0f, 45.0f)),
+    FTransform3f(FRotator3f(45.0f, 135.0f, 0.0f)) };
+```
+
+</Step>
+
+<Step title="Loop over LOD indices">
+
+For LOD index 0 the LOD already exists. For indices 1–3 call `AddLOD` with a config that specifies the activation screen size.
+
+```cpp
+for (int32 LODIndex = 0; LODIndex < 4; LODIndex++)
+{
+    if (LODIndex > 0)
+    {
+        // FMath::Pow(0.5f, LODIndex) gives: 0.5, 0.25, 0.125 for LODs 1-3
+        RealtimeMesh->AddLOD(FRealtimeMeshLODConfig(FMath::Pow(0.5f, LODIndex)));
+    }
+    // ... build and upload geometry for this LOD
+}
+```
+
+Using `FMath::Pow(0.5f, LODIndex)` produces exponentially decreasing screen-size thresholds:
+
+| LOD | Screen size threshold |
+|---|---|
+| 0 | 0.75 (set manually) |
+| 1 | 0.5 |
+| 2 | 0.25 |
+| 3 | 0.125 |
+
+<Tip>
+Choose screen-size values to match the visual complexity drop between LODs. A coarser mesh benefits from a higher threshold; a near-identical mesh can use a lower one.
+</Tip>
+
+</Step>
+
+<Step title="Build geometry for each LOD">
+
+Create a fresh `FRealtimeMeshStreamSet` and builder inside the loop. `URealtimeMeshBasicShapeTools::AppendBoxMesh` fills the stream set with a box mesh transformed and colored per-LOD.
+
+```cpp
+    FRealtimeMeshStreamSet StreamSet;
+    TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 2> Builder(StreamSet);
+
+    Builder.EnableTangents();
+    Builder.EnableTexCoords();
+    Builder.EnableColors();
+    Builder.EnablePolyGroups();
+
+    URealtimeMeshBasicShapeTools::AppendBoxMesh(
+        StreamSet,
+        FVector3f(100.0f, 100.0f, 100.0f),  // half-extents
+        Transforms[LODIndex],
+        0,                                   // material/poly group index
+        Colors[LODIndex]);
+```
+
+`AppendBoxMesh` writes directly into an existing `FRealtimeMeshStreamSet`, which means you can append multiple shapes into the same set before uploading.
+
+</Step>
+
+<Step title="Create the section group for this LOD">
+
+The first argument to `FRealtimeMeshSectionGroupKey::Create` is the **LOD index**, so each iteration creates a distinct group key scoped to its own LOD.
+
+```cpp
+    const FRealtimeMeshSectionGroupKey GroupKey =
+        FRealtimeMeshSectionGroupKey::Create(LODIndex, FName("TestBox"));
+    const FRealtimeMeshSectionKey PolyGroup0SectionKey =
+        FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+
+    RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet);
+    RealtimeMesh->UpdateSectionConfig(PolyGroup0SectionKey, FRealtimeMeshSectionConfig(0));
+```
+
+</Step>
+
+</Steps>
+
+## Complete example
+
+```cpp
+void ARealtimeMeshLODExample::OnConstruction(const FTransform& Transform)
+{
+    Super::OnConstruction(Transform);
+
+    URealtimeMeshSimple* RealtimeMesh =
+        GetRealtimeMeshComponent()->InitializeRealtimeMesh<URealtimeMeshSimple>();
+
+    RealtimeMesh->SetupMaterialSlot(0, "PrimaryMaterial");
+    RealtimeMesh->UpdateLODConfig(0, FRealtimeMeshLODConfig(0.75));
+
+    FColor Colors[4] = { FColor::White, FColor::Blue, FColor::Red, FColor::Green };
+    FTransform3f Transforms[4] = {
+        FTransform3f::Identity,
+        FTransform3f(FRotator3f(0.0f, 45.0f, 0.0f)),
+        FTransform3f(FRotator3f(0.0f, 90.0f, 45.0f)),
+        FTransform3f(FRotator3f(45.0f, 135.0f, 0.0f)) };
+
+    for (int32 LODIndex = 0; LODIndex < 4; LODIndex++)
+    {
+        if (LODIndex > 0)
+        {
+            RealtimeMesh->AddLOD(FRealtimeMeshLODConfig(FMath::Pow(0.5f, LODIndex)));
+        }
+
+        FRealtimeMeshStreamSet StreamSet;
+        TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 2> Builder(StreamSet);
+
+        Builder.EnableTangents();
+        Builder.EnableTexCoords();
+        Builder.EnableColors();
+        Builder.EnablePolyGroups();
+
+        URealtimeMeshBasicShapeTools::AppendBoxMesh(
+            StreamSet,
+            FVector3f(100.0f, 100.0f, 100.0f),
+            Transforms[LODIndex],
+            0,
+            Colors[LODIndex]);
+
+        const FRealtimeMeshSectionGroupKey GroupKey =
+            FRealtimeMeshSectionGroupKey::Create(LODIndex, FName("TestBox"));
+        const FRealtimeMeshSectionKey PolyGroup0SectionKey =
+            FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+
+        RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet);
+        RealtimeMesh->UpdateSectionConfig(PolyGroup0SectionKey, FRealtimeMeshSectionConfig(0));
+    }
+}
+```

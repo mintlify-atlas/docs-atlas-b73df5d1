@@ -1,0 +1,234 @@
+---
+title: "Collision Library"
+description: "Blueprint function libraries for collision utilities and simple geometry manipulation: URealtimeMeshCollisionTools and URealtimeMeshSimpleGeometryFunctionLibrary."
+---
+
+## URealtimeMeshCollisionTools
+
+Static utility class for collision operations. Available in Blueprints under the **Realtime Mesh|Collision** category.
+
+---
+
+### FindCollisionUVRealtimeMesh
+
+Look up the UV coordinates at the point where a line trace hit a Realtime Mesh.
+
+<ParamField path="body.Hit" type="FHitResult" required>
+  The hit result from a `LineTrace` or similar collision query.
+</ParamField>
+<ParamField path="body.UVChannel" type="int32" required>
+  Zero-based UV channel index to sample.
+</ParamField>
+
+**Output pins:** `UV` (`FVector2D`)
+
+**Returns** `bool` — `true` when UV data was available and the lookup succeeded.
+
+```cpp
+FVector2D UV;
+bool bFound = URealtimeMeshCollisionTools::FindCollisionUVRealtimeMesh(HitResult, 0, UV);
+```
+
+<Note>
+For this function to work, the complex collision mesh must have been set up with UV data via `FRealtimeMeshCollisionMesh::SetTexCoords`. The component must also have `bUseComplexAsSimpleCollision = false` so that a proper triangle hit result is available.
+</Note>
+
+---
+
+### CookConvexHull
+
+Manually cook a convex hull so that it is ready for use before submitting collision data to the mesh.
+
+<ParamField path="body.ConvexHull" type="FRealtimeMeshCollisionConvex" required>
+  The convex shape whose vertices will be cooked. Modified in place.
+</ParamField>
+
+```cpp
+FRealtimeMeshCollisionConvex Hull;
+Hull.SetVertices(MyPoints);
+URealtimeMeshCollisionTools::CookConvexHull(Hull);
+// Hull.HasCookedMesh() is now true
+```
+
+<Tip>
+Pre-cooking convex hulls on a background thread before you call `UpdateCollision` prevents a hitch on the game thread, especially with complex meshes.
+</Tip>
+
+---
+
+### CookComplexMesh
+
+Manually cook a triangle collision mesh.
+
+<ParamField path="body.CollisionMesh" type="FRealtimeMeshCollisionMesh" required>
+  The mesh to cook. Modified in place.
+</ParamField>
+
+```cpp
+FRealtimeMeshCollisionMesh TriMesh;
+TriMesh.SetVertices(Vertices);
+TriMesh.SetTriangles(Triangles);
+URealtimeMeshCollisionTools::CookComplexMesh(TriMesh);
+```
+
+---
+
+## URealtimeMeshSimpleGeometryFunctionLibrary
+
+Blueprint function library for manipulating `FRealtimeMeshSimpleGeometry` structs. All functions take the geometry struct as a `ref` parameter and return it for chaining.
+
+---
+
+## Sphere functions
+
+### AddSphere
+
+<ParamField path="body.SimpleGeometry" type="FRealtimeMeshSimpleGeometry" required>
+  The geometry struct to modify.
+</ParamField>
+<ParamField path="body.InSphere" type="FRealtimeMeshCollisionSphere" required>
+  Sphere definition (center, radius, name).
+</ParamField>
+
+**Output pins:** `OutIndex` (`int32`) — index of the newly added sphere.
+
+### InsertSphere
+
+<ParamField path="body.Index" type="int32" required>
+  Sparse index to insert at.
+</ParamField>
+<ParamField path="body.InSphere" type="FRealtimeMeshCollisionSphere" required>
+  Sphere to insert.
+</ParamField>
+
+**Output pins:** `Success` (`bool`)
+
+### GetSphereByName
+
+<ParamField path="body.SphereName" type="FName" required>
+  Name to look up.
+</ParamField>
+
+**Output pins:** `Success` (`bool`), `OutSphere` (`FRealtimeMeshCollisionSphere`)
+
+### UpdateSphere
+
+<ParamField path="body.Index" type="int32" required>
+  Index of the sphere to replace.
+</ParamField>
+<ParamField path="body.InSphere" type="FRealtimeMeshCollisionSphere" required>
+  New sphere data.
+</ParamField>
+
+**Output pins:** `Success` (`bool`)
+
+### RemoveSphere
+
+<ParamField path="body.Index" type="int32" required>
+  Index of the sphere to remove.
+</ParamField>
+
+**Output pins:** `Success` (`bool`)
+
+### RemoveSphereByName
+
+<ParamField path="body.SphereName" type="FName" required>
+  Name of the sphere to remove.
+</ParamField>
+
+**Output pins:** `Success` (`bool`)
+
+---
+
+## Box functions
+
+Mirrors the sphere API for `FRealtimeMeshCollisionBox`.
+
+| Function | Key parameter(s) | Notes |
+|---|---|---|
+| `AddBox(SimpleGeometry, InBox, OutIndex)` | `InBox: FRealtimeMeshCollisionBox` | Returns new index |
+| `InsertBox(SimpleGeometry, Index, InBox, Success)` | `Index: int32` | |
+| `GetBoxByName(SimpleGeometry, BoxName, Success, OutBox)` | `BoxName: FName` | |
+| `UpdateBox(SimpleGeometry, Index, InBox, Success)` | `Index: int32` | |
+| `RemoveBox(SimpleGeometry, Index, Success)` | `Index: int32` | |
+| `RemoveBoxByName(SimpleGeometry, BoxName, Success)` | `BoxName: FName` | |
+
+---
+
+## Capsule functions
+
+Mirrors the sphere API for `FRealtimeMeshCollisionCapsule`.
+
+| Function | Key parameter(s) |
+|---|---|
+| `AddCapsule(SimpleGeometry, InCapsule, OutIndex)` | `InCapsule: FRealtimeMeshCollisionCapsule` |
+| `InsertCapsule(SimpleGeometry, Index, InCapsule, Success)` | |
+| `GetCapsuleByName(SimpleGeometry, CapsuleName, Success, OutCapsule)` | |
+| `UpdateCapsule(SimpleGeometry, Index, InCapsule, Success)` | |
+| `RemoveCapsule(SimpleGeometry, Index, Success)` | |
+| `RemoveCapsuleByName(SimpleGeometry, CapsuleName, Success)` | |
+
+---
+
+## Tapered capsule functions
+
+Mirrors the sphere API for `FRealtimeMeshCollisionTaperedCapsule`.
+
+| Function | Key parameter(s) |
+|---|---|
+| `AddTaperedCapsule(SimpleGeometry, InTaperedCapsule, OutIndex)` | |
+| `InsertTaperedCapsule(SimpleGeometry, Index, InTaperedCapsule, Success)` | |
+| `GetTaperedCapsuleByName(SimpleGeometry, TaperedCapsuleName, Success, OutTaperedCapsule)` | |
+| `UpdateTaperedCapsule(SimpleGeometry, Index, InTaperedCapsule, Success)` | |
+| `RemoveTaperedCapsule(SimpleGeometry, Index, Success)` | |
+| `RemoveTaperedCapsuleByName(SimpleGeometry, TaperedCapsuleName, Success)` | |
+
+---
+
+## Convex hull functions
+
+Mirrors the sphere API for `FRealtimeMeshCollisionConvex`.
+
+| Function | Key parameter(s) |
+|---|---|
+| `AddConvex(SimpleGeometry, InConvexHull, OutIndex)` | |
+| `InsertConvex(SimpleGeometry, Index, InConvexHull, Success)` | |
+| `GetConvexByName(SimpleGeometry, ConvexHullName, Success, OutConvexHull)` | |
+| `UpdateConvex(SimpleGeometry, Index, InConvexHull, Success)` | |
+| `RemoveConvex(SimpleGeometry, Index, Success)` | |
+| `RemoveConvexByName(SimpleGeometry, ConvexHullName, Success)` | |
+
+<Warning>
+Convex hulls must be cooked before use. Call `CookConvexHull` after modifying vertices and before calling `UpdateCollision` on the mesh component. Uncooked hulls will not contribute to collision.
+</Warning>
+
+---
+
+## Complete usage example
+
+```cpp
+// Build a simple geometry struct with one sphere and one box
+FRealtimeMeshSimpleGeometry Geom;
+
+FRealtimeMeshCollisionSphere Sphere;
+Sphere.Name   = FName("Head");
+Sphere.Center = FVector(0, 0, 90);
+Sphere.Radius = 30.0f;
+
+int32 SphereIdx;
+URealtimeMeshSimpleGeometryFunctionLibrary::AddSphere(Geom, Sphere, SphereIdx);
+
+FRealtimeMeshCollisionBox Box;
+Box.Name    = FName("Body");
+Box.Center  = FVector::ZeroVector;
+Box.Extents = FVector(30, 20, 50);
+
+int32 BoxIdx;
+URealtimeMeshSimpleGeometryFunctionLibrary::AddBox(Geom, Box, BoxIdx);
+
+// Apply to mesh
+FRealtimeMeshCollisionInfo Info;
+Info.SimpleGeometry = Geom;
+Info.Configuration.bUseAsyncCook = true;
+RealtimeMesh->UpdateCollision(MoveTemp(Info));
+```

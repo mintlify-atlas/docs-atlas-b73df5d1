@@ -1,0 +1,223 @@
+---
+title: "Collision"
+description: "RMC collision system: simple primitive shapes, complex mesh-based collision, async cooking, per-section control, and UV tracking for FindCollisionUV support."
+---
+
+RMC supports both of Unreal Engine's collision modes — **simple** (primitive shapes) and **complex** (per-triangle mesh) — and gives you async notifications when a collision cook completes.
+
+## Two collision types
+
+<CardGroup cols={2}>
+  <Card title="Simple collision" icon="shapes">
+    Primitive shapes (spheres, boxes, capsules, tapered capsules, convex hulls) defined explicitly via `FRealtimeMeshSimpleGeometry`. Fast to query and ideal for gameplay interactions.
+  </Card>
+  <Card title="Complex collision" icon="triangle">
+    Per-triangle collision generated from the mesh data of sections that have collision enabled. Accurate but more expensive. Supports `bUseComplexAsSimpleCollision`.
+  </Card>
+</CardGroup>
+
+## FRealtimeMeshCollisionConfiguration
+
+The `FRealtimeMeshCollisionConfiguration` struct controls how collision is built:
+
+```cpp
+struct FRealtimeMeshCollisionConfiguration
+{
+    bool bUseComplexAsSimpleCollision; // Use complex mesh for simple queries (default: true)
+    bool bUseAsyncCook;                // Cook collision asynchronously (default: true)
+    bool bShouldFastCookMeshes;        // Use faster but less accurate cooking
+    bool bFlipNormals;                 // Flip triangle normals in collision mesh
+    bool bDeformableMesh;              // Mark mesh as deformable (Chaos)
+    bool bMergeAllMeshes;              // Merge all complex meshes into one
+};
+```
+
+Apply configuration through `URealtimeMeshSimple`:
+
+```cpp
+FRealtimeMeshCollisionConfiguration Config;
+Config.bUseComplexAsSimpleCollision = true;
+Config.bUseAsyncCook = true;
+
+RealtimeMesh->SetCollisionConfig(Config)
+    .Next([](ERealtimeMeshCollisionUpdateResult Result)
+    {
+        // Collision cook is complete
+    });
+```
+
+## Simple collision
+
+`FRealtimeMeshSimpleGeometry` holds named shape sets for each primitive type:
+
+```cpp
+struct FRealtimeMeshSimpleGeometry
+{
+    FSimpleShapeSet<FRealtimeMeshCollisionSphere>        Spheres;
+    FSimpleShapeSet<FRealtimeMeshCollisionBox>           Boxes;
+    FSimpleShapeSet<FRealtimeMeshCollisionCapsule>       Capsules;
+    FSimpleShapeSet<FRealtimeMeshCollisionTaperedCapsule> TaperedCapsules;
+    FSimpleShapeSet<FRealtimeMeshCollisionConvex>        ConvexHulls;
+};
+```
+
+Each shape type derives from `FRealtimeMeshCollisionShape` which provides `Name`, `Center`, `Rotation`, and `bContributesToMass`.
+
+### Adding simple shapes
+
+```cpp
+FRealtimeMeshSimpleGeometry SimpleGeometry;
+
+// Add a sphere
+FRealtimeMeshCollisionSphere Sphere;
+Sphere.Name   = FName("MainBody");
+Sphere.Radius = 50.0f;
+SimpleGeometry.Spheres.Add(Sphere);
+
+// Add a box
+FRealtimeMeshCollisionBox Box;
+Box.Name    = FName("Base");
+Box.Extents = FVector(100.0f, 100.0f, 20.0f);
+Box.Center  = FVector(0.0f, 0.0f, -10.0f);
+SimpleGeometry.Boxes.Add(Box);
+
+// Apply — returns a TFuture for async completion
+RealtimeMesh->SetSimpleGeometry(SimpleGeometry)
+    .Next([](ERealtimeMeshCollisionUpdateResult Result)
+    {
+        if (Result == ERealtimeMeshCollisionUpdateResult::Updated)
+        {
+            // Shapes are live
+        }
+    });
+```
+
+### Convex hulls
+
+`FRealtimeMeshCollisionConvex` holds a raw vertex array. RMC cooks it into a Chaos `FConvex` during the async cook pass:
+
+```cpp
+FRealtimeMeshCollisionConvex Hull;
+Hull.Name = FName("Hull");
+Hull.SetVertices({ /* TArray<FVector> */ });
+SimpleGeometry.ConvexHulls.Add(Hull);
+```
+
+## Complex collision
+
+Complex collision is generated automatically from any section whose collision flag is enabled. The mesh data from `FRealtimeMeshSectionGroupSimple` is extracted and cooked into a Chaos triangle mesh.
+
+### Enabling collision on a section
+
+Pass `bShouldCreateCollision = true` when creating or updating a section:
+
+```cpp
+// When creating a section explicitly
+RealtimeMesh->CreateSection(SectionKey, FRealtimeMeshSectionConfig(0), StreamRange,
+    /* bShouldCreateCollision = */ true);
+
+// When updating section config
+RealtimeMesh->UpdateSectionConfig(SectionKey, FRealtimeMeshSectionConfig(0),
+    /* bShouldCreateCollision = */ true);
+```
+
+<Note>
+Poly-group sections created via auto-creation do not have collision enabled by default. Call `UpdateSectionConfig` with `bShouldCreateCollision = true` after auto-creation if you need collision on those sections.
+</Note>
+
+## Custom complex mesh geometry
+
+If you need precise control over the collision mesh independent of the rendered geometry — for example, a simplified version of a complex hull — you can supply a fully custom `FRealtimeMeshComplexGeometry`:
+
+```cpp
+FRealtimeMeshComplexGeometry ComplexGeometry;
+
+FRealtimeMeshCollisionMesh CollisionMesh;
+CollisionMesh.Name = FName("CustomHull");
+CollisionMesh.SetVertices({ /* TArray<FVector3f> */ });
+CollisionMesh.SetTriangles({ /* TArray<TIndex3<int32>> */ });
+ComplexGeometry.Add(MoveTemp(CollisionMesh));
+
+RealtimeMesh->SetCustomComplexMeshGeometry(MoveTemp(ComplexGeometry))
+    .Next([](ERealtimeMeshCollisionUpdateResult Result) { });
+```
+
+You can also edit the custom geometry in-place or clear it:
+
+```cpp
+RealtimeMesh->EditCustomComplexMeshGeometry(
+    [](FRealtimeMeshComplexGeometry& Geometry)
+    {
+        Geometry.GetByIndex(0).SetVertices(NewVertices);
+    });
+
+RealtimeMesh->ClearCustomComplexMeshGeometry();
+```
+
+## Async cooking and TFuture
+
+All collision updates — whether from `SetCollisionConfig`, `SetSimpleGeometry`, enabling section collision, or `SetCustomComplexMeshGeometry` — return a `TFuture<ERealtimeMeshCollisionUpdateResult>`:
+
+```cpp
+enum class ERealtimeMeshCollisionUpdateResult : uint8
+{
+    Unknown,   // Result not yet known
+    Updated,   // Collision successfully cooked and applied
+    Ignored,   // No change was needed
+    Error,     // Cook failed
+};
+```
+
+When `bUseAsyncCook` is `true` (the default), the cook happens on a background thread. The future is fulfilled when the result is applied to the physics body. You can safely ignore the future if you do not need the callback.
+
+```cpp
+RealtimeMesh->SetSimpleGeometry(SimpleGeometry)
+    .Next([](ERealtimeMeshCollisionUpdateResult Result)
+    {
+        if (Result == ERealtimeMeshCollisionUpdateResult::Updated)
+        {
+            // Body is now live; safe to run overlap queries
+        }
+    });
+```
+
+<Warning>
+If you destroy the mesh actor while an async cook is in flight, `FRealtimeMeshSimple` automatically fulfills the pending promise with `ERealtimeMeshCollisionUpdateResult::Ignored` to prevent dangling continuations.
+</Warning>
+
+## UV tracking for FindCollisionUV
+
+RMC can track UV data alongside the cooked collision mesh so that `FindCollisionUV` / `CalcTexCoordAtLocation` works on RMC-based actors. UV data is stored in `FRealtimeMeshCollisionMeshCookedUVData`:
+
+```cpp
+struct FRealtimeMeshCollisionMeshCookedUVData
+{
+    TArray<TIndex3<int32>>        Triangles;  // Face indices
+    TArray<FVector3f>             Positions;  // Vertex positions
+    TArray<TArray<FVector2f>>     TexCoords;  // UV channels per vertex
+};
+```
+
+UV tracking is populated automatically during the cook pass when the collision mesh has texture coordinate data. To query the UV at a hit location from Blueprint or C++:
+
+```cpp
+FVector2D UV;
+bool bFound = RealtimeMesh->CalcTexCoordAtLocation(
+    BodySpaceHitLocation,
+    ElementIndex,
+    FaceIndex,
+    UVChannel,
+    UV);
+```
+
+## Summary of configuration options
+
+| Goal | API |
+|---|---|
+| Enable/disable async cooking | `FRealtimeMeshCollisionConfiguration::bUseAsyncCook` |
+| Use complex mesh as simple collision | `FRealtimeMeshCollisionConfiguration::bUseComplexAsSimpleCollision` |
+| Add primitive shapes | `SetSimpleGeometry(FRealtimeMeshSimpleGeometry)` |
+| Enable collision on a section | `UpdateSectionConfig(..., bShouldCreateCollision = true)` |
+| Supply a custom complex mesh | `SetCustomComplexMeshGeometry(FRealtimeMeshComplexGeometry)` |
+| React to cook completion | `.Next(...)` on the returned `TFuture` |
+| Look up UV at collision point | `CalcTexCoordAtLocation(...)` |

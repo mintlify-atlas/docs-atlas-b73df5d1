@@ -1,0 +1,178 @@
+---
+title: "Networking and Replication"
+description: "Replicate Realtime Mesh Component state across a network using Unreal's built-in replication, with best-practice patterns for efficient procedural mesh synchronization."
+---
+
+RMC supports Unreal Engine's standard replication system. `URealtimeMeshComponent` is registered as a replicated actor component and `URealtimeMesh` itself is a `UObject` that can travel over the network.
+
+## How replication works
+
+The `RealtimeMesh` property on `URealtimeMeshComponent` is declared with `Replicated` and `ReplicatedUsing`:
+
+```cpp
+// From RealtimeMeshComponent.h
+UPROPERTY(EditAnywhere, BlueprintReadOnly, Replicated, Category = RealtimeMesh,
+    Meta = (AllowPrivateAccess = "true", DisplayName = "RealtimeMesh",
+            ReplicatedUsing="OnRep_RealtimeMesh"))
+TObjectPtr<URealtimeMesh> RealtimeMesh;
+```
+
+The component registers this property with the replication system:
+
+```cpp
+// From RealtimeMeshComponent.h
+virtual void GetLifetimeReplicatedProps(
+    TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+```
+
+When the server sets a new `URealtimeMesh` object on the component, the reference is replicated to all clients. On arrival, `OnRep_RealtimeMesh` is called:
+
+```cpp
+UFUNCTION()
+void OnRep_RealtimeMesh(class URealtimeMesh* OldRealtimeMesh);
+```
+
+This handler unbinds events from the old mesh and rebinds to the new one, triggering a local render proxy rebuild.
+
+The component also reports itself as network-capable:
+
+```cpp
+virtual bool IsSupportedForNetworking() const override
+{
+    return true;
+}
+```
+
+The base `URealtimeMesh` class makes the same declaration:
+
+```cpp
+// From RealtimeMesh.h
+virtual bool IsSupportedForNetworking() const override { return true; }
+```
+
+## What is and is not replicated
+
+<Warning>
+Only the **`URealtimeMesh` object reference** is replicated — not the stream set buffers inside it. Vertex positions, indices, tangents, and other CPU-side mesh data are **not** automatically synchronized over the network. Sending large stream sets via replication would saturate bandwidth on any realistic mesh.
+</Warning>
+
+What travels over the network:
+- The `TObjectPtr<URealtimeMesh>` held by the component.
+- Any `UPROPERTY(Replicated)` members you add to a `URealtimeMesh` subclass.
+
+What does not travel:
+- `FRealtimeMeshStreamSet` buffers.
+- Section group, section, and LOD data.
+- Distance field and card representation data.
+
+## Mesh data serialization flag
+
+`URealtimeMesh` has a flag that controls whether stream data is baked into the package:
+
+```cpp
+// From RealtimeMesh.h
+uint32 bShouldSerializeMeshData : 1;
+
+// Getter
+bool ShouldSerializeMeshData() const { return bShouldSerializeMeshData; }
+
+// Setter
+void SetShouldSerializeMeshData(bool bNewShouldSerializeMeshData)
+{
+    bShouldSerializeMeshData = bNewShouldSerializeMeshData;
+}
+```
+
+For procedurally generated meshes that are rebuilt from replicated parameters, set this to `false` so cooked builds do not include stale geometry.
+
+## Recommended replication pattern
+
+The most bandwidth-efficient and reliable approach is to **replicate only the generation parameters** and rebuild the mesh locally on every machine:
+
+<Steps>
+  <Step title="Add replicated parameters to your Actor or Component">
+    Declare the data that drives mesh generation as `UPROPERTY(Replicated)` on your Actor:
+
+    ```cpp
+    UPROPERTY(Replicated)
+    float WaveAmplitude;
+
+    UPROPERTY(Replicated)
+    int32 GridResolution;
+    ```
+
+    Register them in `GetLifetimeReplicatedProps`:
+
+    ```cpp
+    DOREPLIFETIME(AMyActor, WaveAmplitude);
+    DOREPLIFETIME(AMyActor, GridResolution);
+    ```
+  </Step>
+
+  <Step title="Rebuild the mesh on parameter change">
+    Use `ReplicatedUsing` to trigger a local rebuild whenever a parameter arrives on clients:
+
+    ```cpp
+    UPROPERTY(ReplicatedUsing=OnRep_WaveAmplitude)
+    float WaveAmplitude;
+
+    UFUNCTION()
+    void OnRep_WaveAmplitude()
+    {
+        RebuildMesh();
+    }
+    ```
+
+    Call the same `RebuildMesh()` on the server after changing the parameter so both sides stay in sync.
+  </Step>
+
+  <Step title="Guard mesh writes with authority checks">
+    Even if clients call the same generation code, only the server should trigger replication:
+
+    ```cpp
+    void AMyActor::SetWaveAmplitude(float NewAmplitude)
+    {
+        if (!HasAuthority())
+        {
+            return; // or send a server RPC
+        }
+
+        WaveAmplitude = NewAmplitude;
+        RebuildMesh();
+    }
+    ```
+
+    <Warning>
+    Modifying mesh data on a client without authority can cause the local state to diverge from the server. Always check `HasAuthority()` before writing mesh data that depends on server-authoritative parameters.
+    </Warning>
+  </Step>
+
+  <Step title="Initialize the mesh on the client after replication">
+    If the mesh is first created on the server, clients receive the `URealtimeMesh` reference via `OnRep_RealtimeMesh`. At that point the stream set is empty on the client. Trigger initial generation there:
+
+    ```cpp
+    void URealtimeMeshComponent::OnRep_RealtimeMesh(URealtimeMesh* OldRealtimeMesh)
+    {
+        // RMC handles event rebinding internally.
+        // After the base call, call your local generation function.
+        Super::OnRep_RealtimeMesh(OldRealtimeMesh);
+        Cast<AMyActor>(GetOwner())->RebuildMesh();
+    }
+    ```
+  </Step>
+</Steps>
+
+## Alternative: replicate a compact mesh description
+
+For meshes where generation is too expensive to run on every client, you can replicate a compressed representation:
+
+1. On the server, generate the mesh and serialize `FRealtimeMeshStreamSet` to a `TArray<uint8>` using `FMemoryWriter`.
+2. Compress the bytes with `FCompression::CompressMemory`.
+3. Replicate the compressed bytes as a `UPROPERTY(Replicated) TArray<uint8>`.
+4. On clients, decompress and deserialize back into an `FRealtimeMeshStreamSet`, then call `CreateSectionGroup`.
+
+This adds implementation complexity and still consumes bandwidth proportional to mesh size. Use it only when deterministic generation on clients is not feasible.
+
+<Note>
+For high-frequency mesh updates (per-frame terrain deformation, fluid surfaces), do not replicate stream data at all. Generate the mesh independently on each machine using a shared simulation state, and replicate only the minimal simulation parameters (seed, time, boundary conditions).
+</Note>

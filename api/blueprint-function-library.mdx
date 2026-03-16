@@ -1,0 +1,224 @@
+---
+title: "URealtimeMeshBlueprintFunctionLibrary"
+description: "Blueprint-callable helpers for constructing LOD keys, section group keys, section keys, stream keys, and stream ranges."
+---
+
+## Overview
+
+`URealtimeMeshBlueprintFunctionLibrary` (script name `RealtimeMeshLibrary`) exposes the key construction and conversion utilities to Blueprints. All functions are pure (no side effects) and available in the **RealtimeMesh|Key** and **RealtimeMesh|Stream** categories.
+
+---
+
+## ERealtimeMeshCommonStream
+
+Enum used by `GetCommonStreamKey` to reference built-in streams without knowing their exact names.
+
+| Value | Stream |
+|---|---|
+| `Unknown` | Invalid / unset |
+| `Position` | Vertex positions |
+| `Tangents` | Normal and tangent vectors |
+| `TexCoords` | UV coordinates |
+| `Colors` | Vertex colours |
+| `Triangles` | Main index buffer |
+| `DepthOnlyTriangles` | Depth-pass index buffer |
+| `PolyGroups` | Per-triangle material / poly-group IDs |
+| `DepthOnlyPolyGroups` | Per-triangle poly-group IDs for the depth pass |
+
+---
+
+## LOD key functions
+
+### Conv_IntToRealtimeMeshLODKey
+
+Implicit Blueprint autocast. Converts an `int32` LOD index to an `FRealtimeMeshLODKey`.
+
+<ParamField path="body.LODIndex" type="int32" required>
+  Zero-based LOD index (0 = highest quality).
+</ParamField>
+
+**Returns** `FRealtimeMeshLODKey`
+
+### MakeLODKey
+
+Explicit version of the above.
+
+<ParamField path="body.LODIndex" type="int32" required>
+  Zero-based LOD index.
+</ParamField>
+
+**Returns** `FRealtimeMeshLODKey`
+
+### BreakLODKey
+
+Decomposes an `FRealtimeMeshLODKey` back into its integer index.
+
+<ParamField path="body.LODKey" type="FRealtimeMeshLODKey" required>
+  The key to decompose.
+</ParamField>
+
+**Output pins:** `LODIndex` (`int32`)
+
+---
+
+## Section group key functions
+
+### MakeSectionGroupKeyUnique
+
+Creates a section group key with a GUID-based unique name. Safe when you don't need to look up the group by name later.
+
+<ParamField path="body.LODKey" type="FRealtimeMeshLODKey" required>
+  The LOD this group belongs to.
+</ParamField>
+
+**Returns** `FRealtimeMeshSectionGroupKey`
+
+### MakeSectionGroupKeyIndexed
+
+Creates a section group key with an auto-generated name derived from the index (`"Group_N"`).
+
+<ParamField path="body.LODKey" type="FRealtimeMeshLODKey" required>
+  The parent LOD.
+</ParamField>
+<ParamField path="body.SectionGroupIndex" type="int32" required>
+  Integer used to form the group name.
+</ParamField>
+
+**Returns** `FRealtimeMeshSectionGroupKey`
+
+### MakeSectionGroupKeyNamed
+
+Creates a section group key with an explicit name. Use this when you need to retrieve the group by name.
+
+<ParamField path="body.LODKey" type="FRealtimeMeshLODKey" required>
+  The parent LOD.
+</ParamField>
+<ParamField path="body.GroupName" type="FName" required>
+  Human-readable group name.
+</ParamField>
+
+**Returns** `FRealtimeMeshSectionGroupKey`
+
+---
+
+## Section key functions
+
+### MakeSectionKeyUnique
+
+Creates a section key with a GUID-based unique name inside the given group.
+
+<ParamField path="body.SectionGroupKey" type="FRealtimeMeshSectionGroupKey" required>
+  The parent section group.
+</ParamField>
+
+**Returns** `FRealtimeMeshSectionKey`
+
+### MakeSectionKeyIndexed
+
+Creates a section key using an auto-generated name derived from the index (`"Section_N"`).
+
+<ParamField path="body.SectionGroupKey" type="FRealtimeMeshSectionGroupKey" required>
+  The parent section group.
+</ParamField>
+<ParamField path="body.SectionIndex" type="int32" required>
+  Integer used to form the section name.
+</ParamField>
+
+**Returns** `FRealtimeMeshSectionKey`
+
+### MakeSectionKeyNamed
+
+Creates a section key with an explicit name.
+
+<ParamField path="body.SectionGroupKey" type="FRealtimeMeshSectionGroupKey" required>
+  The parent section group.
+</ParamField>
+<ParamField path="body.SectionName" type="FName" required>
+  Human-readable section name.
+</ParamField>
+
+**Returns** `FRealtimeMeshSectionKey`
+
+### MakeSectionKeyForPolygonGroup
+
+Creates a section key that corresponds to a specific poly-group index. Sections created this way automatically display geometry whose poly-group ID matches `PolygonGroup`.
+
+<ParamField path="body.SectionGroupKey" type="FRealtimeMeshSectionGroupKey" required>
+  The parent section group.
+</ParamField>
+<ParamField path="body.PolygonGroup" type="int32" required>
+  Poly-group index to bind this section to.
+</ParamField>
+
+**Returns** `FRealtimeMeshSectionKey`
+
+```cpp
+// C++ equivalent
+FRealtimeMeshSectionKey Section =
+    FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, /*PolyGroup=*/0);
+```
+
+---
+
+## Stream functions
+
+### MakeStreamRange
+
+Construct an `FRealtimeMeshStreamRange` that describes which slice of the buffers a section should render.
+
+<ParamField path="body.VerticesLowerInclusive" type="int32" default="0">
+  First vertex index (inclusive).
+</ParamField>
+<ParamField path="body.VerticesUpperExclusive" type="int32" default="0">
+  One past the last vertex index.
+</ParamField>
+<ParamField path="body.IndicesLowerInclusive" type="int32" default="0">
+  First index buffer entry (inclusive).
+</ParamField>
+<ParamField path="body.IndicesUpperExclusive" type="int32" default="0">
+  One past the last index buffer entry.
+</ParamField>
+
+**Returns** `FRealtimeMeshStreamRange`
+
+### MakeStreamKey
+
+Construct an `FRealtimeMeshStreamKey` from a type and a name.
+
+<ParamField path="body.StreamType" type="ERealtimeMeshStreamType" required>
+  `Vertex` or `Index`.
+</ParamField>
+<ParamField path="body.StreamName" type="FName" required>
+  The stream name.
+</ParamField>
+
+**Returns** `FRealtimeMeshStreamKey`
+
+### GetCommonStreamKey
+
+Convert an `ERealtimeMeshCommonStream` enum value to its corresponding `FRealtimeMeshStreamKey`.
+
+<ParamField path="body.StreamType" type="ERealtimeMeshCommonStream" required>
+  One of the common stream enum values.
+</ParamField>
+
+**Returns** `FRealtimeMeshStreamKey`
+
+```cpp
+// C++ equivalent
+FRealtimeMeshStreamKey PosKey = FRealtimeMeshStreams::Position;
+```
+
+---
+
+## Usage example (Blueprint)
+
+A typical Blueprint flow to set up a single-section mesh:
+
+```
+[MakeLODKey 0] → LODKey
+[MakeSectionGroupKeyNamed LODKey "Hull"] → GroupKey
+[MakeSectionKeyForPolygonGroup GroupKey 0] → SectionKey
+[CreateSectionGroup GroupKey StreamSet] →
+[CreateSection SectionKey (FRealtimeMeshSectionConfig 0)] →
+```

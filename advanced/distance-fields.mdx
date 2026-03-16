@@ -1,0 +1,132 @@
+---
+title: "Distance Fields"
+description: "Attach a precomputed signed distance field to a Realtime Mesh to enable soft shadows, distance-field ambient occlusion, and Lumen ray-marching on procedural geometry."
+---
+
+Unreal Engine uses **mesh distance fields** (MDFs) for several rendering features that are otherwise unavailable to procedural geometry:
+
+- **Distance-field soft shadows** — area shadows cast by directional and point lights without ray tracing.
+- **Distance-field ambient occlusion (DFAO)** — screen-space AO replacement using the volumetric distance field scene.
+- **Lumen ray marching** — Lumen's software ray-tracing path uses the global distance field built from per-mesh MDFs.
+- **Shader access** — materials can sample the scene distance field for custom effects via `GetDistanceToNearestSurface`.
+
+For static meshes, Unreal generates MDFs offline during cooking. For `URealtimeMeshSimple`, you must supply the data yourself via `FRealtimeMeshDistanceField`.
+
+<Note>
+Distance field generation requires the console variable `r.GenerateMeshDistanceFields 1`. Confirm this is set in your project's `DefaultEngine.ini` or via the **Project Settings → Rendering → Generate Mesh Distance Fields** checkbox. Without it, even correctly supplied distance field data will be ignored by the renderer.
+</Note>
+
+## FRealtimeMeshDistanceField
+
+Declared in `Mesh/RealtimeMeshDistanceField.h`, this struct wraps Unreal's `FDistanceFieldVolumeData` in a form that can be serialized alongside the mesh:
+
+```cpp
+USTRUCT(BlueprintType)
+struct REALTIMEMESHCOMPONENT_API FRealtimeMeshDistanceField
+{
+    // Sparse mip chain — one entry per DistanceField::NumMips levels
+    TStaticArray<FSparseDistanceFieldMip, DistanceField::NumMips> Mips;
+
+    // Always-resident mip (loaded on startup)
+    TArray<uint8> AlwaysLoadedMip;
+
+    // Remaining mips streamed in on demand
+    FByteBulkData StreamableMips;
+
+    // Axis-aligned bounding box of the source mesh in local space
+    FBox3f Bounds;
+
+    // True when the mesh is thin-shell / mostly two-sided
+    bool bMostlyTwoSided;
+};
+```
+
+Key accessors:
+
+```cpp
+bool   IsValid() const;          // true if the mip data is populated
+const FBox3f& GetBounds() const; // local-space AABB
+
+// Construct from existing engine volume data (e.g. after offline voxelization)
+FRealtimeMeshDistanceField(const FDistanceFieldVolumeData& Src);
+
+// Convert back to engine rendering data
+FDistanceFieldVolumeData CreateRenderingData() const;
+FDistanceFieldVolumeData MoveToRenderingData();  // destructive move, avoids a copy
+```
+
+## Computing distance field data
+
+RMC does not voxelize your mesh automatically. You must produce the `FRealtimeMeshDistanceField` externally. Common approaches:
+
+- **Offline voxelization tool** — generate the SDF in a DCC tool (Houdini, Blender) and serialize it into `AlwaysLoadedMip` / `StreamableMips` at cook time.
+- **Runtime voxelizer** — use a CPU or compute-shader voxelizer that writes into `FSparseDistanceFieldMip` entries directly.
+- **Copy from a static mesh** — if your procedural mesh closely approximates a known static mesh, copy its `FDistanceFieldVolumeData` and pass it to the `FRealtimeMeshDistanceField(const FDistanceFieldVolumeData& Src)` constructor.
+
+## Setting the distance field (C++)
+
+`URealtimeMeshSimple` exposes both a move-semantic and a copy-semantic variant. Prefer the move variant to avoid an extra allocation:
+
+```cpp
+// Move variant — takes ownership of InDistanceField, no copy
+TFuture<ERealtimeMeshProxyUpdateStatus> SetDistanceField(
+    FRealtimeMeshDistanceField&& InDistanceField);
+
+// Read back the currently active distance field
+const FRealtimeMeshDistanceField& GetDistanceField() const;
+
+// Remove the distance field entirely
+TFuture<ERealtimeMeshProxyUpdateStatus> ClearDistanceField();
+```
+
+Example:
+
+```cpp
+// Assume MyVolumeData was produced externally
+FDistanceFieldVolumeData MyVolumeData = BuildVolumeData(MyStreamSet);
+
+FRealtimeMeshDistanceField DistanceField(MyVolumeData);
+
+RealtimeMesh->SetDistanceField(MoveTemp(DistanceField))
+    .Then([](ERealtimeMeshProxyUpdateStatus Status)
+    {
+        // Status == ERealtimeMeshProxyUpdateStatus::Updated on success
+    });
+```
+
+`SetDistanceField` returns a `TFuture<ERealtimeMeshProxyUpdateStatus>` that resolves once the render thread has processed the update. You can `.Then()` or `.Wait()` on it, or discard it for fire-and-forget behavior.
+
+## Reading the current distance field
+
+To inspect the distance field that is currently applied — for example, to copy it before modifying — call `GetDistanceField()`:
+
+```cpp
+const FRealtimeMeshDistanceField& Current = RealtimeMesh->GetDistanceField();
+if (Current.IsValid())
+{
+    FBox3f Bounds = Current.GetBounds();
+    // inspect mip data, compute resource size, etc.
+}
+```
+
+Note that `GetDistanceField()` does not acquire a write lock; call it from the game thread only, not from inside an `EditMeshInPlace` callback.
+
+## Blueprint API
+
+Blueprints use the callback-based overload, which mirrors the async C++ API:
+
+```cpp
+UFUNCTION(BlueprintCallable, Category = "Components|RealtimeMesh",
+          meta = (AutoCreateRefTerm = "OnComplete"))
+void SetDistanceField(
+    const FRealtimeMeshDistanceField& DistanceField,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete);
+```
+
+The `FRealtimeMeshSimpleCompletionCallback` delegate receives an `ERealtimeMeshProxyUpdateStatus` argument when the render proxy has been updated.
+
+## Serialization
+
+Distance field data is serialized with the mesh asset. When `bShouldSerializeMeshData` is `true` on `URealtimeMesh` (the default), `FRealtimeMeshDistanceField::Serialize` is called as part of the owning mesh's `Serialize` pass, so the MDF is saved into the package and restored on load without requiring re-computation.
+
+If you regenerate the distance field at runtime (e.g. dynamically deforming meshes), set `bShouldSerializeMeshData = false` to prevent stale data from being baked into the package.

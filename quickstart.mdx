@@ -1,80 +1,199 @@
 ---
 title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+description: "Render your first procedural mesh with the Realtime Mesh Component in under 5 minutes."
 ---
 
-## Get started in three steps
-
-Get your documentation site running locally and make your first customization.
-
-### Step 1: Set up your local environment
-
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 2: Deploy your changes
-
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
-
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
-
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 3: Go live
-
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
-
-## Next steps
-
-Now that you have your docs running, explore these key features:
-
-<CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
-</CardGroup>
+This guide takes you from a fresh UE5 project with RMC installed to a rendered procedural triangle. The full example is based on `RealtimeMeshBasic.cpp` included with the plugin.
 
 <Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
+Make sure you have [installed the plugin](/installation) before starting.
 </Note>
+
+## Complete example
+
+The following code creates a two-sided triangle with two poly groups (two material slots). This is the canonical "Hello, World" for RMC.
+
+```cpp RealtimeMeshBasic.cpp
+#include "RealtimeMeshBasic.h"
+#include "RealtimeMeshSimple.h"
+
+using namespace RealtimeMesh;
+
+ARealtimeMeshBasic::ARealtimeMeshBasic()
+{
+    PrimaryActorTick.bCanEverTick = false;
+}
+
+void ARealtimeMeshBasic::OnConstruction(const FTransform& Transform)
+{
+    Super::OnConstruction(Transform);
+
+    // Initialize to a simple mesh — behaves like ProceduralMeshComponent
+    // fire-and-forget style.
+    URealtimeMeshSimple* RealtimeMesh =
+        GetRealtimeMeshComponent()->InitializeRealtimeMesh<URealtimeMeshSimple>();
+
+    // FRealtimeMeshStreamSet holds all vertex/index buffers.
+    FRealtimeMeshStreamSet StreamSet;
+
+    // TRealtimeMeshBuilderLocal wraps StreamSet with a convenient build API.
+    // Template params: <IndexType, TangentType, TexCoordType, NumUVChannels>
+    TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+
+    Builder.EnableTangents();
+    Builder.EnableTexCoords();
+    Builder.EnableColors();
+    Builder.EnablePolyGroups();   // allows multiple material sections in one buffer
+
+    // Add vertices — AddVertex() returns a reference that supports chained setters
+    int32 V0 = Builder.AddVertex(FVector3f(-50.0f, 0.0f, 0.0f))
+        .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+        .SetColor(FColor::Red)
+        .SetTexCoord(FVector2f(0.0f, 0.0f));
+
+    int32 V1 = Builder.AddVertex(FVector3f(0.0f, 0.0f, 100.0f))
+        .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+        .SetColor(FColor::Green)
+        .SetTexCoord(FVector2f(0.5f, 1.0f));
+
+    int32 V2 = Builder.AddVertex(FVector3f(50.0f, 0.0f, 0.0f))
+        .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+        .SetColor(FColor::Blue)
+        .SetTexCoord(FVector2f(1.0f, 0.0f));
+
+    // AddTriangle(V0, V1, V2, PolyGroupIndex)
+    Builder.AddTriangle(V0, V1, V2, 0);   // front face — poly group 0
+    Builder.AddTriangle(V2, V1, V0, 1);   // back face  — poly group 1
+
+    // Register material slots
+    RealtimeMesh->SetupMaterialSlot(0, "PrimaryMaterial");
+    RealtimeMesh->SetupMaterialSlot(1, "SecondaryMaterial");
+
+    // Create a unique key for this section group (LOD 0, named "TestTriangle")
+    const FRealtimeMeshSectionGroupKey GroupKey =
+        FRealtimeMeshSectionGroupKey::Create(0, FName("TestTriangle"));
+
+    // Keys for the two poly-group-based sections
+    const FRealtimeMeshSectionKey PolyGroup0SectionKey =
+        FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+    const FRealtimeMeshSectionKey PolyGroup1SectionKey =
+        FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 1);
+
+    // Upload the stream data and auto-create sections for each poly group
+    RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet);
+
+    // Set material slot for each section
+    RealtimeMesh->UpdateSectionConfig(PolyGroup0SectionKey, FRealtimeMeshSectionConfig(0));
+    RealtimeMesh->UpdateSectionConfig(PolyGroup1SectionKey, FRealtimeMeshSectionConfig(1));
+}
+```
+
+## Step-by-step walkthrough
+
+<Steps>
+  <Step title="Subclass ARealtimeMeshActor">
+    Create a C++ class that inherits from `ARealtimeMeshActor`. This gives you a `URealtimeMeshComponent` already attached and helper methods like `MakeMeshBuilder()`.
+
+    ```cpp
+    #include "RealtimeMeshActor.h"
+
+    UCLASS()
+    class ARealtimeMeshBasic : public ARealtimeMeshActor
+    {
+        GENERATED_BODY()
+    protected:
+        virtual void OnConstruction(const FTransform& Transform) override;
+    };
+    ```
+  </Step>
+
+  <Step title="Initialize a URealtimeMeshSimple">
+    Call `InitializeRealtimeMesh<URealtimeMeshSimple>()` on the component. This creates and binds a simple mesh object — the most common mesh type, equivalent in feel to `ProceduralMeshComponent`.
+
+    ```cpp
+    URealtimeMeshSimple* RealtimeMesh =
+        GetRealtimeMeshComponent()->InitializeRealtimeMesh<URealtimeMeshSimple>();
+    ```
+  </Step>
+
+  <Step title="Create a StreamSet and Builder">
+    `FRealtimeMeshStreamSet` holds all raw GPU buffers. `TRealtimeMeshBuilderLocal` is a typed wrapper that provides a convenient API for adding vertices and triangles.
+
+    ```cpp
+    FRealtimeMeshStreamSet StreamSet;
+    // uint16 indices, normal-precision tangents, half-precision UVs, 1 UV channel
+    TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+
+    Builder.EnableTangents();
+    Builder.EnableTexCoords();
+    Builder.EnableColors();
+    Builder.EnablePolyGroups();
+    ```
+
+    <Tip>
+      `EnablePolyGroups()` allows a single buffer to contain multiple sections, each rendered with a different material. Each triangle is tagged with a poly group index.
+    </Tip>
+  </Step>
+
+  <Step title="Add vertices and triangles">
+    `AddVertex()` returns a temporary reference with chainable setters. The return value is the vertex index used when adding triangles.
+
+    ```cpp
+    int32 V0 = Builder.AddVertex(FVector3f(-50.0f, 0.0f, 0.0f))
+        .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 0.0f), FVector3f(1.0f, 0.0f, 0.0f))
+        .SetColor(FColor::Red)
+        .SetTexCoord(FVector2f(0.0f, 0.0f));
+
+    // ... add V1 and V2 similarly ...
+
+    Builder.AddTriangle(V0, V1, V2, 0);  // poly group 0
+    Builder.AddTriangle(V2, V1, V0, 1);  // poly group 1 (back face)
+    ```
+  </Step>
+
+  <Step title="Register material slots">
+    ```cpp
+    RealtimeMesh->SetupMaterialSlot(0, "PrimaryMaterial");
+    RealtimeMesh->SetupMaterialSlot(1, "SecondaryMaterial");
+    ```
+
+    Material slot indices correspond to the poly group indices used when adding triangles.
+  </Step>
+
+  <Step title="Create the section group and configure sections">
+    `CreateSectionGroup` uploads the stream data to the GPU. When poly groups are present, it automatically creates one section per group.
+
+    ```cpp
+    const FRealtimeMeshSectionGroupKey GroupKey =
+        FRealtimeMeshSectionGroupKey::Create(0, FName("TestTriangle"));
+
+    const FRealtimeMeshSectionKey PolyGroup0 =
+        FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+    const FRealtimeMeshSectionKey PolyGroup1 =
+        FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 1);
+
+    RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet);
+
+    // Assign each section to its material slot
+    RealtimeMesh->UpdateSectionConfig(PolyGroup0, FRealtimeMeshSectionConfig(0));
+    RealtimeMesh->UpdateSectionConfig(PolyGroup1, FRealtimeMeshSectionConfig(1));
+    ```
+  </Step>
+</Steps>
+
+## What's next?
+
+<CardGroup cols={2}>
+  <Card title="Core Concepts" icon="book" href="/concepts/architecture">
+    Understand the full architecture: streams, LODs, section groups, and the render proxy.
+  </Card>
+  <Card title="Stream Builder Guide" icon="wrench" href="/guides/stream-builder">
+    Learn the lower-level per-stream API for fine-grained control.
+  </Card>
+  <Card title="LOD Setup" icon="layer-group" href="/guides/lod-setup">
+    Add multiple levels of detail for better performance at distance.
+  </Card>
+  <Card title="Collision Setup" icon="shield" href="/guides/collision-setup">
+    Enable simple and complex collision on your procedural meshes.
+  </Card>
+</CardGroup>

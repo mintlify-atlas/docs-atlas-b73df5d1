@@ -1,0 +1,651 @@
+---
+title: "URealtimeMeshSimple"
+description: "The standard concrete mesh type for runtime procedural geometry. Extends URealtimeMesh with section groups, sections, collision, distance fields, and Lumen card representations."
+---
+
+`URealtimeMeshSimple` is the most commonly used mesh type in RMC. It extends [`URealtimeMesh`](/api/realtime-mesh) with a full section/section-group hierarchy, per-section collision flags, custom complex collision geometry, distance field support, and Lumen card representations.
+
+```cpp
+UCLASS(Blueprintable)
+class REALTIMEMESHCOMPONENT_API URealtimeMeshSimple : public URealtimeMesh
+```
+
+<Tip>
+  To get started quickly, call the static helper `InitializeRealtimeMeshSimple` on a `URealtimeMeshComponent` rather than creating the object manually.
+</Tip>
+
+## Static helper
+
+### InitializeRealtimeMeshSimple
+
+Creates and assigns a `URealtimeMeshSimple` to the given component. This is the recommended way to initialize the mesh from Blueprint.
+
+```cpp
+static URealtimeMeshSimple* InitializeRealtimeMeshSimple(
+    URealtimeMeshComponent* Owner
+);
+```
+
+<ParamField path="Owner" type="URealtimeMeshComponent*" required>
+  The component that will own and render this mesh.
+</ParamField>
+
+<ResponseField name="return" type="URealtimeMeshSimple*">
+  The newly created and registered mesh instance.
+</ResponseField>
+
+```cpp
+// Blueprint-equivalent one-liner in C++
+URealtimeMeshSimple* Mesh = URealtimeMeshSimple::InitializeRealtimeMeshSimple(MyComponent);
+```
+
+## Section group management
+
+A *section group* holds a set of vertex/index streams. One LOD can contain multiple section groups, each with its own stream data.
+
+### CreateSectionGroup
+
+Creates a new section group with optional configuration and auto-section creation.
+
+```cpp
+// C++ — config only
+TFuture<ERealtimeMeshProxyUpdateStatus> CreateSectionGroup(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey,
+    const FRealtimeMeshSectionGroupConfig& InConfig = {},
+    bool bShouldAutoCreateSectionsForPolyGroups = true
+);
+
+// C++ — with stream data
+TFuture<ERealtimeMeshProxyUpdateStatus> CreateSectionGroup(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey,
+    FRealtimeMeshStreamSet&& MeshData,
+    const FRealtimeMeshSectionGroupConfig& InConfig = {},
+    bool bShouldAutoCreateSectionsForPolyGroups = true
+);
+
+// Blueprint
+void CreateSectionGroup(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey,
+    URealtimeMeshStreamSet* MeshData,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete
+);
+```
+
+<ParamField path="SectionGroupKey" type="FRealtimeMeshSectionGroupKey" required>
+  Unique key identifying this section group within a LOD.
+</ParamField>
+
+<ParamField path="MeshData" type="FRealtimeMeshStreamSet / URealtimeMeshStreamSet*">
+  The vertex and index stream data to upload. If omitted, an empty group is created.
+</ParamField>
+
+<ParamField path="InConfig" type="FRealtimeMeshSectionGroupConfig">
+  Section group configuration such as draw type. Defaults to standard opaque settings.
+</ParamField>
+
+<ParamField path="bShouldAutoCreateSectionsForPolyGroups" type="bool" default="true">
+  When `true`, sections are automatically created for each distinct poly group index found in the stream data.
+</ParamField>
+
+<ParamField path="OnComplete" type="FRealtimeMeshSimpleCompletionCallback">
+  Blueprint delegate called when the proxy update completes.
+</ParamField>
+
+<ResponseField name="return (C++)" type="TFuture<ERealtimeMeshProxyUpdateStatus>">
+  Resolves with the proxy update result once the render thread has processed the data.
+</ResponseField>
+
+### CreateSectionGroupUnique
+
+Creates a section group with an auto-generated key unique within the given LOD. Returns the generated key. Available in Blueprint.
+
+```cpp
+FRealtimeMeshSectionGroupKey CreateSectionGroupUnique(
+    const FRealtimeMeshLODKey& LODKey,
+    URealtimeMeshStreamSet* MeshData,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete
+);
+```
+
+<ParamField path="LODKey" type="FRealtimeMeshLODKey" required>
+  The LOD in which to create the new group.
+</ParamField>
+
+<ParamField path="MeshData" type="URealtimeMeshStreamSet*" required>
+  Stream data to upload.
+</ParamField>
+
+<ParamField path="OnComplete" type="FRealtimeMeshSimpleCompletionCallback">
+  Delegate called on completion.
+</ParamField>
+
+<ResponseField name="return" type="FRealtimeMeshSectionGroupKey">
+  The auto-generated key for the new section group.
+</ResponseField>
+
+### UpdateSectionGroup
+
+Replaces the stream data of an existing section group.
+
+```cpp
+// C++
+TFuture<ERealtimeMeshProxyUpdateStatus> UpdateSectionGroup(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey,
+    FRealtimeMeshStreamSet&& MeshData
+);
+
+// Blueprint
+void UpdateSectionGroup(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey,
+    URealtimeMeshStreamSet* MeshData,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete
+);
+```
+
+<ParamField path="SectionGroupKey" type="FRealtimeMeshSectionGroupKey" required>
+  Key of the group to update.
+</ParamField>
+
+<ParamField path="MeshData" type="FRealtimeMeshStreamSet / URealtimeMeshStreamSet*" required>
+  New stream data.
+</ParamField>
+
+### RemoveSectionGroup
+
+Destroys a section group and all sections it contains.
+
+```cpp
+// C++
+TFuture<ERealtimeMeshProxyUpdateStatus> RemoveSectionGroup(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey
+);
+
+// Blueprint
+void RemoveSectionGroup(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete
+);
+```
+
+<ParamField path="SectionGroupKey" type="FRealtimeMeshSectionGroupKey" required>
+  Key of the group to remove.
+</ParamField>
+
+### GetSectionGroups
+
+Returns all section group keys in a given LOD.
+
+```cpp
+TArray<FRealtimeMeshSectionGroupKey> GetSectionGroups(
+    const FRealtimeMeshLODKey& LODKey
+) const;
+```
+
+<ParamField path="LODKey" type="FRealtimeMeshLODKey" required>
+  The LOD to query.
+</ParamField>
+
+<ResponseField name="return" type="TArray<FRealtimeMeshSectionGroupKey>">
+  All section group keys within the specified LOD.
+</ResponseField>
+
+### GetSectionGroup
+
+Returns the underlying section group object by key (C++ only).
+
+```cpp
+TSharedPtr<FRealtimeMeshSectionGroupSimple> GetSectionGroup(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey
+) const;
+```
+
+<ParamField path="SectionGroupKey" type="FRealtimeMeshSectionGroupKey" required>
+  The key of the section group to retrieve.
+</ParamField>
+
+<ResponseField name="return" type="TSharedPtr<FRealtimeMeshSectionGroupSimple>">
+  The section group, or an empty pointer if the key does not exist.
+</ResponseField>
+
+### SetShouldAutoCreateSectionsForPolyGroups / ShouldAutoCreateSectionsForPolygonGroups
+
+Toggles or queries automatic section creation based on poly group indices in the stream data.
+
+```cpp
+void SetShouldAutoCreateSectionsForPolyGroups(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey,
+    bool bNewValue
+);
+
+bool ShouldAutoCreateSectionsForPolygonGroups(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey
+) const;
+```
+
+## Section management
+
+A *section* defines a renderable sub-range of a section group's streams, along with material assignment and visibility settings.
+
+### CreateSection
+
+Creates a section within an existing section group.
+
+```cpp
+// C++
+TFuture<ERealtimeMeshProxyUpdateStatus> CreateSection(
+    const FRealtimeMeshSectionKey& SectionKey,
+    const FRealtimeMeshSectionConfig& Config,
+    const FRealtimeMeshStreamRange& StreamRange,
+    bool bShouldCreateCollision = false
+);
+
+// Blueprint
+void CreateSection(
+    const FRealtimeMeshSectionKey& SectionKey,
+    const FRealtimeMeshSectionConfig& Config,
+    const FRealtimeMeshStreamRange& StreamRange,
+    bool bShouldCreateCollision,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete
+);
+```
+
+<ParamField path="SectionKey" type="FRealtimeMeshSectionKey" required>
+  Unique key identifying this section within a section group.
+</ParamField>
+
+<ParamField path="Config" type="FRealtimeMeshSectionConfig" required>
+  Section configuration: material slot index, visibility, shadow casting, and other flags.
+</ParamField>
+
+<ParamField path="StreamRange" type="FRealtimeMeshStreamRange" required>
+  The vertex and index range within the parent section group's streams that this section renders.
+</ParamField>
+
+<ParamField path="bShouldCreateCollision" type="bool" default="false">
+  When `true`, this section contributes geometry to the complex collision body.
+</ParamField>
+
+### UpdateSectionConfig
+
+Updates the configuration of an existing section.
+
+```cpp
+// C++
+TFuture<ERealtimeMeshProxyUpdateStatus> UpdateSectionConfig(
+    const FRealtimeMeshSectionKey& SectionKey,
+    const FRealtimeMeshSectionConfig& Config,
+    bool bShouldCreateCollision = false
+);
+
+// Blueprint
+void UpdateSectionConfig(
+    const FRealtimeMeshSectionKey& SectionKey,
+    const FRealtimeMeshSectionConfig& Config,
+    bool bShouldCreateCollision,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete
+);
+```
+
+<ParamField path="SectionKey" type="FRealtimeMeshSectionKey" required>
+  The section to update.
+</ParamField>
+
+<ParamField path="Config" type="FRealtimeMeshSectionConfig" required>
+  New section configuration.
+</ParamField>
+
+<ParamField path="bShouldCreateCollision" type="bool" default="false">
+  Whether this section should participate in complex collision.
+</ParamField>
+
+### UpdateSectionRange
+
+Updates the stream range of an existing section without touching its config.
+
+```cpp
+TFuture<ERealtimeMeshProxyUpdateStatus> UpdateSectionRange(
+    const FRealtimeMeshSectionKey& SectionKey,
+    const FRealtimeMeshStreamRange& StreamRange
+);
+```
+
+<ParamField path="SectionKey" type="FRealtimeMeshSectionKey" required>
+  The section to update.
+</ParamField>
+
+<ParamField path="StreamRange" type="FRealtimeMeshStreamRange" required>
+  New vertex and index range.
+</ParamField>
+
+### RemoveSection
+
+Removes a section.
+
+```cpp
+// C++
+TFuture<ERealtimeMeshProxyUpdateStatus> RemoveSection(
+    const FRealtimeMeshSectionKey& SectionKey
+);
+
+// Blueprint
+void RemoveSection(
+    const FRealtimeMeshSectionKey& SectionKey,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete
+);
+```
+
+<ParamField path="SectionKey" type="FRealtimeMeshSectionKey" required>
+  The section to remove.
+</ParamField>
+
+### GetSectionConfig
+
+Returns the current configuration of a section.
+
+```cpp
+FRealtimeMeshSectionConfig GetSectionConfig(
+    const FRealtimeMeshSectionKey& SectionKey
+) const;
+```
+
+<ParamField path="SectionKey" type="FRealtimeMeshSectionKey" required>
+  The section to query.
+</ParamField>
+
+<ResponseField name="return" type="FRealtimeMeshSectionConfig">
+  The section's current configuration.
+</ResponseField>
+
+### IsSectionVisible / SetSectionVisibility
+
+```cpp
+bool IsSectionVisible(const FRealtimeMeshSectionKey& SectionKey) const;
+
+// C++
+TFuture<ERealtimeMeshProxyUpdateStatus> SetSectionVisibility(
+    const FRealtimeMeshSectionKey& SectionKey,
+    bool bIsVisible
+);
+
+// Blueprint
+void SetSectionVisibility(
+    const FRealtimeMeshSectionKey& SectionKey,
+    bool bIsVisible,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete
+);
+```
+
+<ParamField path="SectionKey" type="FRealtimeMeshSectionKey" required>
+  The section to show or hide.
+</ParamField>
+
+<ParamField path="bIsVisible" type="bool">
+  `true` to show, `false` to hide.
+</ParamField>
+
+<ResponseField name="IsSectionVisible return" type="bool">
+  `true` if the section is currently visible.
+</ResponseField>
+
+### IsSectionCastingShadow / SetSectionCastShadow
+
+```cpp
+bool IsSectionCastingShadow(const FRealtimeMeshSectionKey& SectionKey) const;
+
+// C++
+TFuture<ERealtimeMeshProxyUpdateStatus> SetSectionCastShadow(
+    const FRealtimeMeshSectionKey& SectionKey,
+    bool bCastShadow
+);
+
+// Blueprint
+void SetSectionCastShadow(
+    const FRealtimeMeshSectionKey& SectionKey,
+    bool bCastShadow,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete
+);
+```
+
+<ParamField path="SectionKey" type="FRealtimeMeshSectionKey" required>
+  The target section.
+</ParamField>
+
+<ParamField path="bCastShadow" type="bool">
+  `true` to enable shadow casting for this section.
+</ParamField>
+
+### GetSectionsInGroup
+
+Returns all section keys belonging to a section group.
+
+```cpp
+TArray<FRealtimeMeshSectionKey> GetSectionsInGroup(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey
+);
+```
+
+<ParamField path="SectionGroupKey" type="FRealtimeMeshSectionGroupKey" required>
+  The section group to query.
+</ParamField>
+
+<ResponseField name="return" type="TArray<FRealtimeMeshSectionKey>">
+  All section keys in the group.
+</ResponseField>
+
+## Mesh data access
+
+### ProcessMesh
+
+Provides read-only, thread-safe access to the raw stream data of a section group. The callback executes with the mesh lock held.
+
+```cpp
+void ProcessMesh(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey,
+    const TFunctionRef<void(const FRealtimeMeshStreamSet&)>& ProcessFunc
+) const;
+```
+
+<ParamField path="SectionGroupKey" type="FRealtimeMeshSectionGroupKey" required>
+  The section group whose data you want to read.
+</ParamField>
+
+<ParamField path="ProcessFunc" type="TFunctionRef<void(const FRealtimeMeshStreamSet&)>" required>
+  Callback that receives a const reference to the stream set. Do not store the reference beyond the callback.
+</ParamField>
+
+<Warning>
+  Do not perform long-running or blocking work inside `ProcessFunc`. The mesh lock is held for the duration of the call.
+</Warning>
+
+### EditMeshInPlace
+
+Provides read-write, thread-safe access to the stream data of a section group. The callback must return the set of stream keys that were modified so that dirty tracking is correct.
+
+```cpp
+TFuture<ERealtimeMeshProxyUpdateStatus> EditMeshInPlace(
+    const FRealtimeMeshSectionGroupKey& SectionGroupKey,
+    const TFunctionRef<TSet<FRealtimeMeshStreamKey>(FRealtimeMeshStreamSet&)>& EditFunc
+);
+```
+
+<ParamField path="SectionGroupKey" type="FRealtimeMeshSectionGroupKey" required>
+  The section group to edit.
+</ParamField>
+
+<ParamField path="EditFunc" type="TFunctionRef<TSet<FRealtimeMeshStreamKey>(FRealtimeMeshStreamSet&)>" required>
+  Callback that modifies the streams and returns the set of keys that were changed.
+</ParamField>
+
+<ResponseField name="return" type="TFuture<ERealtimeMeshProxyUpdateStatus>">
+  Resolves once the render thread has applied the changes.
+</ResponseField>
+
+## Collision
+
+### GetCollisionConfig / SetCollisionConfig
+
+```cpp
+FRealtimeMeshCollisionConfiguration GetCollisionConfig() const;
+
+// C++
+TFuture<ERealtimeMeshCollisionUpdateResult> SetCollisionConfig(
+    const FRealtimeMeshCollisionConfiguration& InCollisionConfig
+);
+
+// Blueprint
+void SetCollisionConfig(
+    const FRealtimeMeshCollisionConfiguration& InCollisionConfig,
+    const FRealtimeMeshSimpleCollisionCompletionCallback& OnComplete
+);
+```
+
+<ParamField path="InCollisionConfig" type="FRealtimeMeshCollisionConfiguration" required>
+  New collision configuration (cooking flags, complexity, etc.).
+</ParamField>
+
+### GetSimpleGeometry / SetSimpleGeometry
+
+Manages the simple (primitive-shape) collision geometry.
+
+```cpp
+FRealtimeMeshSimpleGeometry GetSimpleGeometry() const;
+
+// C++
+TFuture<ERealtimeMeshCollisionUpdateResult> SetSimpleGeometry(
+    const FRealtimeMeshSimpleGeometry& InSimpleGeometry
+);
+
+// Blueprint
+void SetSimpleGeometry(
+    const FRealtimeMeshSimpleGeometry& InSimpleGeometry,
+    const FRealtimeMeshSimpleCollisionCompletionCallback& OnComplete
+);
+```
+
+<ParamField path="InSimpleGeometry" type="FRealtimeMeshSimpleGeometry" required>
+  The new simple collision shapes (spheres, boxes, capsules, convex hulls).
+</ParamField>
+
+### HasCustomComplexMeshGeometry / SetCustomComplexMeshGeometry / ClearCustomComplexMeshGeometry
+
+Manages custom complex collision geometry that overrides the auto-generated mesh collision.
+
+```cpp
+bool HasCustomComplexMeshGeometry() const;
+
+TFuture<ERealtimeMeshCollisionUpdateResult> SetCustomComplexMeshGeometry(
+    FRealtimeMeshComplexGeometry&& InComplexMeshGeometry
+);
+
+TFuture<ERealtimeMeshCollisionUpdateResult> ClearCustomComplexMeshGeometry();
+```
+
+<ParamField path="InComplexMeshGeometry" type="FRealtimeMeshComplexGeometry" required>
+  The custom complex collision mesh data.
+</ParamField>
+
+<ResponseField name="HasCustomComplexMeshGeometry return" type="bool">
+  `true` if custom complex geometry has been set.
+</ResponseField>
+
+<Note>
+  When custom complex geometry is set, it takes precedence over any section-level collision flags. Call `ClearCustomComplexMeshGeometry` to revert to section-driven collision.
+</Note>
+
+## Distance field
+
+Distance fields are used by Unreal Engine for soft shadows, ambient occlusion, and ray-traced effects.
+
+### GetDistanceField / SetDistanceField / ClearDistanceField
+
+```cpp
+const FRealtimeMeshDistanceField& GetDistanceField() const;
+
+// C++
+TFuture<ERealtimeMeshProxyUpdateStatus> SetDistanceField(
+    FRealtimeMeshDistanceField&& InDistanceField
+);
+
+// Blueprint
+void SetDistanceField(
+    const FRealtimeMeshDistanceField& DistanceField,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete
+);
+
+TFuture<ERealtimeMeshProxyUpdateStatus> ClearDistanceField();
+```
+
+<ParamField path="InDistanceField / DistanceField" type="FRealtimeMeshDistanceField" required>
+  The distance field data to assign.
+</ParamField>
+
+## Lumen card representation
+
+Lumen card representations allow the Lumen global illumination system to compute direct lighting contributions from the mesh's surfaces.
+
+### GetCardRepresentation / SetCardRepresentation / ClearCardRepresentation
+
+```cpp
+// C++
+const FRealtimeMeshCardRepresentation* GetCardRepresentation(
+    const FRealtimeMeshLockContext& LockContext
+) const;
+
+// C++
+TFuture<ERealtimeMeshProxyUpdateStatus> SetCardRepresentation(
+    FRealtimeMeshCardRepresentation&& InCardRepresentation
+);
+
+// Blueprint
+void SetCardRepresentation(
+    const FRealtimeMeshCardRepresentation& CardRepresentation,
+    const FRealtimeMeshSimpleCompletionCallback& OnComplete
+);
+
+TFuture<ERealtimeMeshProxyUpdateStatus> ClearCardRepresentation();
+```
+
+<ParamField path="LockContext" type="FRealtimeMeshLockContext" required>
+  Active lock context (C++ only). Required to read the card representation safely.
+</ParamField>
+
+<ParamField path="InCardRepresentation / CardRepresentation" type="FRealtimeMeshCardRepresentation" required>
+  The Lumen card data to assign.
+</ParamField>
+
+<ResponseField name="GetCardRepresentation return" type="const FRealtimeMeshCardRepresentation*">
+  Pointer to the card representation, or `nullptr` if none is set.
+</ResponseField>
+
+## Usage example
+
+```cpp
+// Initialize and populate a simple mesh from C++
+URealtimeMeshSimple* Mesh = URealtimeMeshSimple::InitializeRealtimeMeshSimple(MeshComponent);
+
+// Set up a material slot
+Mesh->SetupMaterialSlot(0, FName("PrimaryMaterial"), MyMaterial);
+
+// Build streams
+FRealtimeMeshStreamSet StreamSet;
+TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+Builder.EnableTangents();
+Builder.EnableTexCoords();
+Builder.EnablePolyGroups();
+
+// Add geometry ...
+
+// Create a section group on LOD 0
+const FRealtimeMeshSectionGroupKey GroupKey =
+    FRealtimeMeshSectionGroupKey::Create(0, FName("MainGeo"));
+Mesh->CreateSectionGroup(GroupKey, MoveTemp(StreamSet));
+
+// Enable collision on the auto-created section
+const FRealtimeMeshSectionKey SectionKey =
+    FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+Mesh->UpdateSectionConfig(
+    SectionKey,
+    FRealtimeMeshSectionConfig(ERealtimeMeshSectionDrawType::Static, 0),
+    /*bShouldCreateCollision=*/ true
+);
+```

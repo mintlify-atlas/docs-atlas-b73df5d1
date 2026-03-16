@@ -1,0 +1,277 @@
+---
+title: "Collision Types"
+description: "Data structures for configuring simple and complex collision in the Realtime Mesh Component."
+---
+
+## Overview
+
+RMC separates collision into two categories:
+
+- **Simple collision** — primitive shapes (spheres, boxes, capsules, convex hulls) used for physics simulation and fast overlap tests.
+- **Complex collision** — triangle meshes used for accurate per-face hit detection (e.g., line traces).
+
+---
+
+## ERealtimeMeshCollisionUpdateResult
+
+Returned by collision update operations to indicate what happened.
+
+```cpp
+enum class ERealtimeMeshCollisionUpdateResult : uint8
+{
+    Unknown,  // unset / not yet processed
+    Updated,  // collision data was successfully applied
+    Ignored,  // update was a no-op (data unchanged)
+    Error,    // cooking or validation failed
+};
+```
+
+---
+
+## FRealtimeMeshCollisionConfiguration
+
+Global collision settings for a mesh component.
+
+```cpp
+struct FRealtimeMeshCollisionConfiguration
+{
+    bool bUseComplexAsSimpleCollision;  // default: true
+    bool bUseAsyncCook;                 // default: true
+    bool bShouldFastCookMeshes;         // default: false
+    bool bFlipNormals;                  // default: false
+    bool bDeformableMesh;               // default: false
+    bool bMergeAllMeshes;               // default: false
+};
+```
+
+<ParamField path="body.bUseComplexAsSimpleCollision" type="bool" default="true">
+  When `true`, the complex (triangle mesh) collision is also used to answer simple collision queries. Disabling this improves performance at the cost of accuracy for overlap tests.
+</ParamField>
+
+<ParamField path="body.bUseAsyncCook" type="bool" default="true">
+  When `true`, mesh cooking is deferred to a background thread. The collision becomes active after cooking completes. Disable for synchronous, blocking updates.
+</ParamField>
+
+<ParamField path="body.bShouldFastCookMeshes" type="bool" default="false">
+  Enables a faster but lower-quality cooking path. Useful for meshes that update frequently at runtime.
+</ParamField>
+
+<ParamField path="body.bFlipNormals" type="bool" default="false">
+  Reverses winding order during cooking. Useful when mesh data comes from left-handed coordinate systems.
+</ParamField>
+
+<ParamField path="body.bDeformableMesh" type="bool" default="false">
+  Marks the mesh as deformable for Chaos physics. Required for soft-body and cloth simulation.
+</ParamField>
+
+<ParamField path="body.bMergeAllMeshes" type="bool" default="false">
+  When `true`, all complex collision meshes are merged into a single triangle mesh before cooking.
+</ParamField>
+
+---
+
+## Base shape: FRealtimeMeshCollisionShape
+
+All primitive shapes inherit from this base:
+
+```cpp
+struct FRealtimeMeshCollisionShape
+{
+    FName     Name;                // optional identifier for lookup by name
+    FVector   Center;              // local-space centre (default: zero)
+    FRotator  Rotation;            // local-space rotation (default: zero)
+    bool      bContributesToMass;  // whether this shape contributes to mass (default: true)
+};
+```
+
+---
+
+## Simple primitive shapes
+
+### FRealtimeMeshCollisionSphere
+
+```cpp
+struct FRealtimeMeshCollisionSphere : FRealtimeMeshCollisionShape
+{
+    float Radius;  // default: 0.5
+};
+```
+
+### FRealtimeMeshCollisionBox
+
+```cpp
+struct FRealtimeMeshCollisionBox : FRealtimeMeshCollisionShape
+{
+    FVector Extents;  // half-extents on each axis; default: (0.5, 0.5, 0.5)
+};
+```
+
+### FRealtimeMeshCollisionCapsule
+
+```cpp
+struct FRealtimeMeshCollisionCapsule : FRealtimeMeshCollisionShape
+{
+    float Radius;  // default: 0.5
+    float Length;  // half-length of the cylindrical section; default: 0.5
+};
+```
+
+### FRealtimeMeshCollisionTaperedCapsule
+
+A capsule with different radii at each end.
+
+```cpp
+struct FRealtimeMeshCollisionTaperedCapsule : FRealtimeMeshCollisionShape
+{
+    float RadiusA;  // radius at the bottom end; default: 0.5
+    float RadiusB;  // radius at the top end;    default: 0.5
+    float Length;   // half-length;              default: 0.5
+};
+```
+
+### FRealtimeMeshCollisionConvex
+
+A convex hull built from a set of points.
+
+```cpp
+struct FRealtimeMeshCollisionConvex : FRealtimeMeshCollisionShape
+{
+    // Vertex management
+    void                    SetVertices(const TArray<FVector>& InVertices);
+    void                    ClearVertices();
+    const TArray<FVector>&  GetVertices() const;
+
+    // Cooked data management
+    bool  NeedsCook() const;       // true if vertices changed since last cook
+    bool  HasCookedMesh() const;   // true if cooked data is ready to use
+    void  ReleaseCooked() const;   // invalidate cached cooked data
+};
+```
+
+<Note>
+A convex hull must be cooked before use. RMC will cook it automatically when the collision is updated, or you can call `URealtimeMeshCollisionTools::CookConvexHull()` manually before submitting.
+</Note>
+
+---
+
+## FRealtimeMeshSimpleGeometry
+
+Top-level container for all simple collision shapes.
+
+```cpp
+struct FRealtimeMeshSimpleGeometry
+{
+    FSimpleShapeSet<FRealtimeMeshCollisionSphere>        Spheres;
+    FSimpleShapeSet<FRealtimeMeshCollisionBox>           Boxes;
+    FSimpleShapeSet<FRealtimeMeshCollisionCapsule>       Capsules;
+    FSimpleShapeSet<FRealtimeMeshCollisionTaperedCapsule> TaperedCapsules;
+    FSimpleShapeSet<FRealtimeMeshCollisionConvex>        ConvexHulls;
+
+    bool HasAnyShapes() const;
+};
+```
+
+Each `FSimpleShapeSet<T>` exposes:
+
+| Method | Description |
+|---|---|
+| `Add(Shape)` | Append and return the new index |
+| `Insert(Index, Shape)` | Insert at a specific sparse index |
+| `GetByIndex(Index)` | Direct index lookup |
+| `GetByName(Name, OutShape)` | Name-based lookup |
+| `Update(Index, Shape)` | Replace at index |
+| `Remove(Index)` | Remove by index |
+| `Remove(Name)` | Remove by name |
+| `Num()` | Total shape count |
+
+---
+
+## Complex collision
+
+### FRealtimeMeshCollisionMesh
+
+A triangle mesh used for per-face hit detection.
+
+```cpp
+struct FRealtimeMeshCollisionMesh
+{
+    FName Name;  // optional identifier
+
+    void SetVertices(const TArray<FVector3f>& InVertices);
+    void SetTriangles(const TArray<TIndex3<int32>>& InTriangles);
+    void SetMaterials(const TArray<uint16>& InMaterials);     // per-face material index
+    void SetTexCoords(const TArray<TArray<FVector2f>>& InTexCoords); // per-channel UVs
+
+    const TArray<FVector3f>&           GetVertices() const;
+    const TArray<TIndex3<int32>>&      GetTriangles() const;
+    const TArray<uint16>&              GetMaterials() const;
+    const TArray<TArray<FVector2f>>&   GetTexCoords() const;
+
+    bool NeedsCook() const;
+    bool HasCookedMesh() const;
+    void ReleaseCooked() const;
+};
+```
+
+<Tip>
+Provide UV data in `SetTexCoords` if you want `FindCollisionUVRealtimeMesh` to return meaningful UV coordinates at a hit point.
+</Tip>
+
+### FRealtimeMeshComplexGeometry
+
+Container for one or more `FRealtimeMeshCollisionMesh` objects.
+
+```cpp
+struct FRealtimeMeshComplexGeometry
+{
+    int32  NumMeshes() const;
+    void   Reset();
+
+    int32  Add(const FRealtimeMeshCollisionMesh& InMesh);
+    bool   Insert(int32 Index, const FRealtimeMeshCollisionMesh& InMesh);
+    FRealtimeMeshCollisionMesh& GetByIndex(int32 Index);
+    bool   GetByName(FName MeshName, FRealtimeMeshCollisionMesh& OutMesh);
+    bool   Update(int32 Index, const FRealtimeMeshCollisionMesh& InMesh);
+    bool   Remove(int32 Index);
+    bool   Remove(FName MeshName);
+};
+```
+
+### FRealtimeMeshCollisionInfo
+
+Combined container passed to collision update functions.
+
+```cpp
+struct FRealtimeMeshCollisionInfo
+{
+    FRealtimeMeshSimpleGeometry    SimpleGeometry;
+    FRealtimeMeshComplexGeometry   ComplexGeometry;
+    FRealtimeMeshCollisionConfiguration Configuration;
+};
+```
+
+---
+
+## Usage example
+
+```cpp
+// Build collision info
+FRealtimeMeshCollisionInfo CollisionInfo;
+CollisionInfo.Configuration.bUseAsyncCook = true;
+
+// Add a sphere
+FRealtimeMeshCollisionSphere Sphere;
+Sphere.Name   = FName("MainSphere");
+Sphere.Center = FVector::ZeroVector;
+Sphere.Radius = 50.0f;
+CollisionInfo.SimpleGeometry.Spheres.Add(Sphere);
+
+// Add a box
+FRealtimeMeshCollisionBox Box;
+Box.Name    = FName("Floor");
+Box.Extents = FVector(200, 200, 10);
+CollisionInfo.SimpleGeometry.Boxes.Add(Box);
+
+// Submit to the mesh
+RealtimeMesh->UpdateCollision(MoveTemp(CollisionInfo));
+```

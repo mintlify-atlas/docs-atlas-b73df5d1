@@ -1,0 +1,121 @@
+---
+title: "Multiple UV Channels"
+description: "Assign multiple UV texture coordinate channels per vertex to support lightmaps, detail maps, and other multi-texture workflows."
+---
+
+Most materials in Unreal Engine can sample from several UV channels. The RMC supports multiple channels per vertex through the UV channel count template parameter on `TRealtimeMeshBuilderLocal`.
+
+## Configuring the UV channel count
+
+The fourth template parameter of `TRealtimeMeshBuilderLocal` sets the number of UV channels to allocate:
+
+```cpp
+// 1 UV channel (default for basic meshes)
+TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+
+// 2 UV channels — UV0 for albedo, UV1 for lightmap
+TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 2> Builder(StreamSet);
+```
+
+The third template parameter (`FVector2DHalf`) sets the **storage precision** per channel. All UV channels share this precision. If you need full 32-bit precision use `FVector2f` instead.
+
+<Tip>
+A common convention is to use UV channel 0 for the albedo/diffuse texture and UV channel 1 for the lightmap. Lightmap UVs typically need to be non-overlapping across the full mesh.
+</Tip>
+
+## Setting UV channels per vertex
+
+Call `SetTexCoord(channelIndex, value)` to write a specific channel. The overload without a channel index writes to channel 0:
+
+```cpp
+int32 V0 = Builder.AddVertex(FVector3f(-50.0f, 0.0f, 0.0f))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 1.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Red)
+    .SetTexCoord(FVector2f(0.0f, 0.0f))        // channel 0
+    .SetTexCoord(1, FVector2f(0.25f, 0.25f));   // channel 1
+
+int32 V1 = Builder.AddVertex(FVector3f(0.0f, 0.0f, 100.0f))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 1.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Green)
+    .SetTexCoord(FVector2f(0.5f, 1.0f))
+    .SetTexCoord(1, FVector2f(0.5f, 0.75f));
+
+int32 V2 = Builder.AddVertex(FVector3f(50.0, 0.0, 0.0))
+    .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 1.0f), FVector3f(1.0f, 0.0f, 0.0f))
+    .SetColor(FColor::Blue)
+    .SetTexCoord(FVector2f(1.0f, 0.0f))
+    .SetTexCoord(1, FVector2f(0.75f, 0.25f));
+```
+
+The channel index passed to `SetTexCoord(channel, value)` must be less than the channel count declared in the template parameter. Accessing an out-of-range channel in a debug build will assert.
+
+## Complete example
+
+The following is the full `OnConstruction` from `RealtimeMeshMultipleUVs.cpp`:
+
+```cpp
+void ARealtimeMeshMultipleUVs::OnConstruction(const FTransform& Transform)
+{
+    Super::OnConstruction(Transform);
+
+    URealtimeMeshSimple* RealtimeMesh =
+        GetRealtimeMeshComponent()->InitializeRealtimeMesh<URealtimeMeshSimple>();
+
+    FRealtimeMeshStreamSet StreamSet;
+    // Note the 4th template parameter: 2 UV channels
+    TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 2> Builder(StreamSet);
+
+    Builder.EnableTangents();
+    Builder.EnableTexCoords();
+    Builder.EnableColors();
+    Builder.EnablePolyGroups();
+
+    int32 V0 = Builder.AddVertex(FVector3f(-50.0f, 0.0f, 0.0f))
+        .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 1.0f), FVector3f(1.0f, 0.0f, 0.0f))
+        .SetColor(FColor::Red)
+        .SetTexCoord(FVector2f(0.0f, 0.0f))
+        .SetTexCoord(1, FVector2f(0.25f, 0.25f));
+
+    int32 V1 = Builder.AddVertex(FVector3f(0.0f, 0.0f, 100.0f))
+        .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 1.0f), FVector3f(1.0f, 0.0f, 0.0f))
+        .SetColor(FColor::Green)
+        .SetTexCoord(FVector2f(0.5f, 1.0f))
+        .SetTexCoord(1, FVector2f(0.5f, 0.75f));
+
+    int32 V2 = Builder.AddVertex(FVector3f(50.0, 0.0, 0.0))
+        .SetNormalAndTangent(FVector3f(0.0f, -1.0f, 1.0f), FVector3f(1.0f, 0.0f, 0.0f))
+        .SetColor(FColor::Blue)
+        .SetTexCoord(FVector2f(1.0f, 0.0f))
+        .SetTexCoord(1, FVector2f(0.75f, 0.25f));
+
+    Builder.AddTriangle(V0, V1, V2, 0);
+    Builder.AddTriangle(V2, V1, V0, 1);
+
+    RealtimeMesh->SetupMaterialSlot(0, "PrimaryMaterial");
+    RealtimeMesh->SetupMaterialSlot(1, "SecondaryMaterial");
+
+    const FRealtimeMeshSectionGroupKey GroupKey =
+        FRealtimeMeshSectionGroupKey::Create(0, FName("TestTriangle"));
+    const FRealtimeMeshSectionKey PolyGroup0SectionKey =
+        FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 0);
+    const FRealtimeMeshSectionKey PolyGroup1SectionKey =
+        FRealtimeMeshSectionKey::CreateForPolyGroup(GroupKey, 1);
+
+    // ERealtimeMeshSectionDrawType::Static hints to the renderer
+    // that this geometry does not change every frame.
+    RealtimeMesh->CreateSectionGroup(GroupKey, StreamSet,
+        ERealtimeMeshSectionDrawType::Static);
+
+    RealtimeMesh->UpdateSectionConfig(PolyGroup0SectionKey, FRealtimeMeshSectionConfig(0));
+    RealtimeMesh->UpdateSectionConfig(PolyGroup1SectionKey, FRealtimeMeshSectionConfig(1));
+}
+```
+
+## Common use cases for multiple UV channels
+
+| Channel | Typical use |
+|---|---|
+| UV0 | Albedo / diffuse texture tiling |
+| UV1 | Lightmap (must be non-overlapping, 0–1 range) |
+| UV2 | Detail / overlay map |
+| UV3 | Decal projection or secondary effect |

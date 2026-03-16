@@ -1,0 +1,219 @@
+---
+title: "FRealtimeMeshStreamSet"
+description: "The top-level container for all mesh data streams. Owns a collection of FRealtimeMeshStream buffers keyed by FRealtimeMeshStreamKey."
+---
+
+## Overview
+
+`FRealtimeMeshStreamSet` is the primary data container in the Realtime Mesh Component. It holds a map of named `FRealtimeMeshStream` objects—one per vertex attribute or index buffer—and manages their lifetimes.
+
+At upload time the stream set is passed to the mesh component, which reads each stream and uploads its data to the GPU.
+
+---
+
+## FRealtimeMeshStreamKey
+
+Every stream inside a set is identified by a `FRealtimeMeshStreamKey`. A key is a pair of:
+
+| Field | Type | Description |
+|---|---|---|
+| `StreamType` | `ERealtimeMeshStreamType` | Whether this is a vertex or index buffer |
+| `StreamName` | `FName` | A name identifying which attribute this stream carries |
+
+```cpp
+enum class ERealtimeMeshStreamType : uint8
+{
+    Unknown,
+    Vertex,  // position, normals, UVs, colours
+    Index,   // triangles, poly groups
+};
+
+// construct a key manually
+FRealtimeMeshStreamKey MyKey(ERealtimeMeshStreamType::Vertex, FName("Position"));
+```
+
+---
+
+## Built-in stream names
+
+The `FRealtimeMeshStreams` namespace provides pre-built `FRealtimeMeshStreamKey` constants for every standard stream.
+
+### Vertex streams
+
+| Constant | Stream name | Typical buffer type |
+|---|---|---|
+| `FRealtimeMeshStreams::Position` | `"Position"` | `FVector3f` |
+| `FRealtimeMeshStreams::Tangents` | `"Tangents"` | `TRealtimeMeshTangents<FPackedNormal>` (2×FPackedNormal) |
+| `FRealtimeMeshStreams::TexCoords` | `"TexCoords"` | `TRealtimeMeshTexCoords<FVector2DHalf, N>` |
+| `FRealtimeMeshStreams::Color` | `"Color"` | `FColor` |
+
+### Index streams
+
+| Constant | Stream name | Typical buffer type |
+|---|---|---|
+| `FRealtimeMeshStreams::Triangles` | `"Triangles"` | `TIndex3<uint16>` or `TIndex3<uint32>` |
+| `FRealtimeMeshStreams::DepthOnlyTriangles` | `"DepthOnlyTriangles"` | same as Triangles |
+| `FRealtimeMeshStreams::ReversedTriangles` | `"ReversedTriangles"` | same as Triangles |
+| `FRealtimeMeshStreams::ReversedDepthOnlyTriangles` | `"ReversedDepthOnlyTriangles"` | same as Triangles |
+| `FRealtimeMeshStreams::PolyGroups` | `"PolyGroups"` | `uint16` or `uint32` |
+| `FRealtimeMeshStreams::DepthOnlyPolyGroups` | `"DepthOnlyPolyGroups"` | same as PolyGroups |
+| `FRealtimeMeshStreams::PolyGroupSegments` | `"PolyGroupSegments"` | same as PolyGroups |
+| `FRealtimeMeshStreams::DepthOnlyPolyGroupSegments` | `"DepthOnlyPolyGroupSegments"` | same as PolyGroups |
+
+<Note>
+The `DepthOnly` variants are used by the depth prepass. If not provided the main `Triangles` stream is used for depth rendering as well.
+</Note>
+
+---
+
+## FRealtimeMeshStream
+
+`FRealtimeMeshStream` is a raw typed byte buffer that stores vertex or index data for a single attribute.
+
+### Construction
+
+```cpp
+// typed helper
+FRealtimeMeshStream Stream = FRealtimeMeshStream::Create<FVector3f>(FRealtimeMeshStreams::Position);
+
+// explicit layout
+FRealtimeMeshStream Stream(FRealtimeMeshStreams::Position, GetRealtimeMeshBufferLayout<FVector3f>());
+```
+
+### Key accessors
+
+| Method | Returns | Description |
+|---|---|---|
+| `GetStreamKey()` | `FRealtimeMeshStreamKey` | Key that identifies this stream |
+| `GetName()` | `FName` | Stream name component of the key |
+| `GetStreamType()` | `ERealtimeMeshStreamType` | Vertex or Index |
+| `GetLayout()` | `FRealtimeMeshBufferLayout&` | Element type and count |
+| `Num()` | `int32` | Number of rows currently stored |
+| `GetStride()` | `int32` | Bytes per row |
+| `IsEmpty()` | `bool` | Returns true when `Num() == 0` |
+| `Reserve(N)` | `void` | Pre-allocate capacity for N rows |
+| `IsOfType<T>()` | `bool` | True when the layout matches `T` |
+| `CanConvertTo<T>()` | `bool` | True when a lossless conversion to `T` is possible |
+
+---
+
+## FRealtimeMeshStreamSet methods
+
+### AddStream
+
+Add a new stream (or replace an existing one with the same key).
+
+```cpp
+// With a buffer layout
+FRealtimeMeshStream& AddStream(const FRealtimeMeshStreamKey& StreamKey,
+                               const FRealtimeMeshBufferLayout& InLayout);
+
+// Template shorthand — deduces layout from the type
+template <typename StreamLayout>
+FRealtimeMeshStream& AddStream(const FRealtimeMeshStreamKey& StreamKey);
+
+// Move an existing stream into the set
+FRealtimeMeshStream& AddStream(FRealtimeMeshStream&& Stream);
+```
+
+### GetStream / Find
+
+```cpp
+// Returns nullptr if not found
+FRealtimeMeshStream* Find(const FRealtimeMeshStreamKey& StreamKey);
+
+// Asserts if not found
+FRealtimeMeshStream& FindChecked(const FRealtimeMeshStreamKey& StreamKey);
+
+// Returns or creates the stream, optionally converting its layout
+FRealtimeMeshStream& FindOrAdd(const FRealtimeMeshStreamKey& StreamKey,
+                               const FRealtimeMeshBufferLayout& NewLayout,
+                               bool bKeepData = true);
+```
+
+### RemoveStream
+
+```cpp
+int32 Remove(const FRealtimeMeshStreamKey& StreamKey);
+int32 RemoveAll(const TSet<FRealtimeMeshStreamKey>& StreamKeys);
+```
+
+### HasStream
+
+```cpp
+bool Contains(const FRealtimeMeshStreamKey& StreamKey) const;
+```
+
+### Num
+
+```cpp
+int32 Num() const;       // number of streams in the set
+bool IsEmpty() const;
+void Empty();            // remove all streams
+```
+
+---
+
+## FRealtimeMeshStreamRange
+
+`FRealtimeMeshStreamRange` describes which slice of the vertex and index buffers belong to a particular mesh section.
+
+```cpp
+struct FRealtimeMeshStreamRange
+{
+    FInt32Range Vertices;  // [VerticesLowerInclusive, VerticesUpperExclusive)
+    FInt32Range Indices;   // [IndicesLowerInclusive,  IndicesUpperExclusive)
+};
+```
+
+| Helper | Description |
+|---|---|
+| `NumVertices()` | Number of vertices in the range |
+| `NumPrimitives(VertexCountPerPrimitive)` | Number of triangles (pass `3`) |
+| `GetMinVertex()` / `GetMaxVertex()` | Inclusive vertex index bounds |
+| `GetMinIndex()` / `GetMaxIndex()` | Inclusive index bounds |
+| `static FRealtimeMeshStreamRange::Empty()` | A zero-size range |
+
+<Tip>
+Pass a `FRealtimeMeshStreamRange` to `CreateSection` or `UpdateSectionConfig` to control exactly which portion of the buffers a section renders.
+</Tip>
+
+---
+
+## Usage example
+
+```cpp
+#include "Interface/Core/RealtimeMeshDataStream.h"
+#include "Interface/Core/RealtimeMeshBuilder.h"
+
+void BuildMesh()
+{
+    FRealtimeMeshStreamSet StreamSet;
+
+    // Create a typed builder over the stream set
+    TRealtimeMeshBuilderLocal<uint16, FPackedNormal, FVector2DHalf, 1> Builder(StreamSet);
+    Builder.EnableTangents();
+    Builder.EnableTexCoords();
+    Builder.EnableColors();
+
+    // Add vertices
+    Builder.AddVertex(FVector3f(0, 0, 0))
+        .SetNormalAndTangent(FVector3f::ZAxisVector, FVector3f::XAxisVector)
+        .SetTexCoord(FVector2f(0, 0))
+        .SetColor(FColor::White);
+
+    Builder.AddVertex(FVector3f(100, 0, 0))
+        .SetNormalAndTangent(FVector3f::ZAxisVector, FVector3f::XAxisVector)
+        .SetTexCoord(FVector2f(1, 0));
+
+    Builder.AddVertex(FVector3f(0, 100, 0))
+        .SetNormalAndTangent(FVector3f::ZAxisVector, FVector3f::XAxisVector)
+        .SetTexCoord(FVector2f(0, 1));
+
+    // Add a triangle
+    Builder.AddTriangle(0, 1, 2);
+
+    // The stream set is now ready to upload
+    // StreamSet contains: Position, Tangents, TexCoords, Color, Triangles
+}
+```

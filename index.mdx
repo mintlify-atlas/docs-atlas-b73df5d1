@@ -1,97 +1,86 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Realtime Mesh Component"
+description: "A high-performance Unreal Engine 5 plugin for rendering runtime-generated procedural mesh geometry — more efficient and feature-rich than the built-in ProceduralMeshComponent."
 ---
 
-## Setting up
-
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Get a procedural mesh rendering in minutes with step-by-step instructions.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Installation" icon="plug" href="/installation">
+    Add RMC to your Unreal Engine 5 project from source or Marketplace.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Core Concepts" icon="book" href="/concepts/architecture">
+    Understand the architecture: streams, section groups, LODs, and collision.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/realtime-mesh-component">
+    Full C++ and Blueprint API documentation for every public class.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why Realtime Mesh Component?
 
-Everything you need to create world-class documentation.
+The Realtime Mesh Component (RMC) is the production-proven replacement for Unreal Engine's `ProceduralMeshComponent`. After 6+ years of development and adoption across indie projects, universities, and Fortune 500 companies, RMC delivers significantly better performance and far more control.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={3}>
+  <Card title="High Performance" icon="bolt">
+    Efficient GPU upload pipeline with batched update commands and render-thread-safe proxy architecture.
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="LOD Support" icon="layer-group">
+    Full Level of Detail system with configurable screen-size thresholds per LOD.
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="Nanite Ready" icon="microchip">
+    Native Nanite virtualized geometry support for ultra-high polygon counts.
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
+  <Card title="Full Collision" icon="shield">
+    Simple (spheres, boxes, capsules, convex) and complex mesh collision with async cooking.
   </Card>
-</Columns>
+  <Card title="Blueprint & C++" icon="diagram-project">
+    Complete Blueprint-callable API alongside low-level C++ access for every use case.
+  </Card>
+  <Card title="Network Replicated" icon="network-wired">
+    Built-in replication support so your procedural meshes work in multiplayer.
+  </Card>
+</CardGroup>
 
-## Need inspiration?
+## Supported Engine Versions
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+| RMC Version | Unreal Engine |
+|-------------|---------------|
+| v5.x        | UE 5.0+       |
+| v4.1        | UE 4.23+      |
+| v4.0        | UE 4.20+      |
+| v3.0        | UE 4.17+      |
+| v2.0        | UE 4.12+      |
+
+<Note>
+This documentation covers **RMC v5.x** for Unreal Engine 5. For older engine versions, refer to the [releases page](https://github.com/TriAxis-Games/RealtimeMeshComponent/releases).
+</Note>
+
+## Get Started
+
+<Steps>
+  <Step title="Install the plugin">
+    Clone or download the plugin and place it in your project's `Plugins/` folder. See [Installation](/installation) for details.
+  </Step>
+  <Step title="Add a component">
+    Add a `URealtimeMeshComponent` to any Actor, or subclass `ARealtimeMeshActor` for a ready-to-use base.
+  </Step>
+  <Step title="Initialize a mesh type">
+    Call `InitializeRealtimeMesh<URealtimeMeshSimple>()` to get a `URealtimeMeshSimple` — the simplest fire-and-forget mesh type.
+  </Step>
+  <Step title="Build and upload mesh data">
+    Use `TRealtimeMeshBuilderLocal` to construct vertex and index data, then call `CreateSectionGroup()`.
+  </Step>
+</Steps>
+
+## Community & Support
+
+<CardGroup cols={2}>
+  <Card title="Discord Community" icon="discord" href="https://discord.gg/KGvBBTv">
+    Join the active Discord server for help, examples, and community projects.
+  </Card>
+  <Card title="GitHub Issues" icon="github" href="https://github.com/TriAxis-Games/RealtimeMeshComponent/issues">
+    Report bugs or request features on GitHub.
+  </Card>
+</CardGroup>

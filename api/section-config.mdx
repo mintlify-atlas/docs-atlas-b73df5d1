@@ -1,0 +1,213 @@
+---
+title: "Section and Group Configuration"
+description: "Configuration structs for sections, section groups, LOD keys, and stream ranges."
+---
+
+## ERealtimeMeshSectionDrawType
+
+Controls the rendering path used for a section group.
+
+| Value | Description |
+|---|---|
+| `Static` | Lower per-frame overhead. Requires a full scene proxy recreation when mesh data changes. Best for meshes that update infrequently. |
+| `Dynamic` | Slightly higher per-frame overhead. Allows incremental updates without a full proxy recreation. Best for meshes that change every frame. |
+
+```cpp
+enum class ERealtimeMeshSectionDrawType : uint8
+{
+    Static,
+    Dynamic,
+};
+```
+
+---
+
+## FRealtimeMeshSectionConfig
+
+Per-section rendering configuration.
+
+```cpp
+struct FRealtimeMeshSectionConfig
+{
+    int32 MaterialSlot;        // which material slot index to use
+    bool  bIsVisible;          // section renders when true (default: true)
+    bool  bCastsShadow;        // section casts shadows (default: true)
+    bool  bIsMainPassRenderable; // included in the main render pass (default: true)
+    bool  bForceOpaque;        // forces opaque rendering regardless of material (default: false)
+};
+```
+
+### Constructors
+
+```cpp
+// Create with a specific material slot; all flags default to sensible values
+FRealtimeMeshSectionConfig(int32 InMaterialSlot = 0);
+```
+
+### Fields
+
+<ParamField path="body.MaterialSlot" type="int32" default="0">
+  Index into the mesh component's material array. Set to `0` for the first (and usually only) material.
+</ParamField>
+
+<ParamField path="body.bIsVisible" type="bool" default="true">
+  When `false` the section is not submitted for rendering.
+</ParamField>
+
+<ParamField path="body.bCastsShadow" type="bool" default="true">
+  When `false` the section does not cast shadows.
+</ParamField>
+
+<ParamField path="body.bIsMainPassRenderable" type="bool" default="true">
+  When `false` the section is excluded from the main colour pass. Useful for shadow-caster-only geometry.
+</ParamField>
+
+<ParamField path="body.bForceOpaque" type="bool" default="false">
+  When `true`, forces the section to be treated as fully opaque even when the assigned material is translucent.
+</ParamField>
+
+### Example
+
+```cpp
+// Section using material slot 1, invisible, no shadow
+FRealtimeMeshSectionConfig Config(1);
+Config.bIsVisible    = false;
+Config.bCastsShadow  = false;
+```
+
+---
+
+## FRealtimeMeshSectionGroupConfig
+
+Per-section-group rendering configuration.
+
+```cpp
+struct FRealtimeMeshSectionGroupConfig
+{
+    ERealtimeMeshSectionDrawType DrawType;
+};
+```
+
+### Constructor
+
+```cpp
+FRealtimeMeshSectionGroupConfig(ERealtimeMeshSectionDrawType InDrawType
+    = ERealtimeMeshSectionDrawType::Static);
+```
+
+<Note>
+Set `DrawType` to `Dynamic` for meshes that update frequently (e.g., every tick). For meshes that are built once and rarely changed, `Static` has lower overhead.
+</Note>
+
+---
+
+## FRealtimeMeshStreamRange
+
+Defines which slice of the vertex and index buffers a section reads.
+
+```cpp
+struct FRealtimeMeshStreamRange
+{
+    FInt32Range Vertices;  // [VerticesLowerInclusive, VerticesUpperExclusive)
+    FInt32Range Indices;   // [IndicesLowerInclusive,  IndicesUpperExclusive)
+};
+```
+
+| Field | Semantics |
+|---|---|
+| `Vertices` | Half-open range `[lower, upper)` of vertex buffer indices |
+| `Indices` | Half-open range `[lower, upper)` of index buffer indices |
+
+Use `MakeStreamRange` in Blueprints or construct directly in C++:
+
+```cpp
+// C++: 100 vertices starting at 0, 300 indices starting at 0 (100 triangles)
+FRealtimeMeshStreamRange Range(0, 100, 0, 300);
+
+// Empty (default)
+FRealtimeMeshStreamRange Empty = FRealtimeMeshStreamRange::Empty();
+```
+
+---
+
+## Key types
+
+The RMC hierarchy is LOD → SectionGroup → Section. Each level has a dedicated key type.
+
+### FRealtimeMeshLODKey
+
+```cpp
+struct FRealtimeMeshLODKey
+{
+    // implicit conversion from int32
+    FRealtimeMeshLODKey(int32 InLODIndex);
+
+    int32 Index() const;
+    operator int32() const;
+};
+
+// LOD 0 is the highest quality level
+FRealtimeMeshLODKey LOD0(0);
+FRealtimeMeshLODKey LOD1(1);
+```
+
+### FRealtimeMeshSectionGroupKey
+
+Identifies a section group within an LOD.
+
+```cpp
+// Static factory methods
+static FRealtimeMeshSectionGroupKey Create(const FRealtimeMeshLODKey& LODKey, FName GroupName);
+static FRealtimeMeshSectionGroupKey Create(const FRealtimeMeshLODKey& LODKey, int32 GroupID);
+static FRealtimeMeshSectionGroupKey CreateUnique(const FRealtimeMeshLODKey& LODKey);
+```
+
+```cpp
+// Named group in LOD 0
+FRealtimeMeshSectionGroupKey GroupKey = FRealtimeMeshSectionGroupKey::Create(0, FName("Hull"));
+
+// Indexed group in LOD 0 (auto-name "Group_0")
+FRealtimeMeshSectionGroupKey GroupKey = FRealtimeMeshSectionGroupKey::Create(0, 0);
+
+// Unique group (GUID-based name, avoids collisions)
+FRealtimeMeshSectionGroupKey GroupKey = FRealtimeMeshSectionGroupKey::CreateUnique(0);
+```
+
+| Method | Description |
+|---|---|
+| `Name()` | Returns the group `FName` |
+| `LOD()` | Returns the `FRealtimeMeshLODKey` this group belongs to |
+| `IsValid()` | True when both LOD index and group name are valid |
+| `IsPartOf(LODKey)` | True when this group is in the given LOD |
+
+### FRealtimeMeshSectionKey
+
+Identifies a section within a section group.
+
+```cpp
+// Static factory methods
+static FRealtimeMeshSectionKey Create(const FRealtimeMeshSectionGroupKey& SectionGroupKey, FName SectionName);
+static FRealtimeMeshSectionKey Create(const FRealtimeMeshSectionGroupKey& SectionGroupKey, int32 SectionID);
+static FRealtimeMeshSectionKey CreateUnique(const FRealtimeMeshSectionGroupKey& SectionGroupKey);
+static FRealtimeMeshSectionKey CreateForPolyGroup(const FRealtimeMeshSectionGroupKey& SectionGroupKey, int32 PolyGroup);
+```
+
+```cpp
+FRealtimeMeshSectionGroupKey Group = FRealtimeMeshSectionGroupKey::Create(0, FName("Hull"));
+
+// Named section
+FRealtimeMeshSectionKey SectionKey = FRealtimeMeshSectionKey::Create(Group, FName("Body"));
+
+// Section driven by poly-group index 0
+FRealtimeMeshSectionKey PolySection = FRealtimeMeshSectionKey::CreateForPolyGroup(Group, 0);
+```
+
+| Method | Description |
+|---|---|
+| `Name()` | Section `FName` |
+| `LOD()` | Parent `FRealtimeMeshLODKey` |
+| `SectionGroup()` | Parent `FRealtimeMeshSectionGroupKey` |
+| `IsValid()` | True when all components are set |
+| `IsPartOf(LODKey)` | True when this section is in the given LOD |
+| `IsPartOf(SectionGroupKey)` | True when this section is in the given group |
+| `IsPolyGroupKey()` | True when this was created via `CreateForPolyGroup` |
