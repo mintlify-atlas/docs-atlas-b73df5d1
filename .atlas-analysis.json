@@ -1,0 +1,132 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Realtime Mesh Component",
+  "projectDescription": "A high-performance Unreal Engine 5 plugin component for rendering and interacting with runtime-generated procedural mesh geometry, offering a more efficient and feature-rich alternative to the built-in ProceduralMeshComponent.",
+  "theme": "aspen",
+  "primaryColor": "#2c2c2c",
+  "lightColor": null,
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/architecture",
+              "concepts/mesh-data",
+              "concepts/section-groups",
+              "concepts/lods",
+              "concepts/collision"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/basic-mesh",
+              "guides/stream-builder",
+              "guides/lod-setup",
+              "guides/multiple-uvs",
+              "guides/collision-setup",
+              "guides/nanite-support",
+              "guides/blueprints"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/direct-streams",
+              "advanced/distance-fields",
+              "advanced/lumen-cards",
+              "advanced/networking"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Components",
+            "pages": [
+              "api/realtime-mesh-component",
+              "api/realtime-mesh-actor"
+            ]
+          },
+          {
+            "group": "Mesh Types",
+            "pages": [
+              "api/realtime-mesh",
+              "api/realtime-mesh-simple"
+            ]
+          },
+          {
+            "group": "Data Structures",
+            "pages": [
+              "api/stream-set",
+              "api/mesh-builder",
+              "api/section-config",
+              "api/lod-config",
+              "api/collision-types"
+            ]
+          },
+          {
+            "group": "Blueprint API",
+            "pages": [
+              "api/blueprint-function-library",
+              "api/blueprint-mesh-builder",
+              "api/collision-library"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "High-performance runtime mesh generation and rendering as a drop-in replacement for ProceduralMeshComponent",
+    "Flexible stream-based mesh data system supporting positions, normals, tangents, UVs, colors, and custom data",
+    "Multiple LOD (Level of Detail) support for performance optimization at distance",
+    "Full collision support including simple geometry (spheres, boxes, capsules, convex hulls) and complex mesh collision",
+    "Nanite support for virtualized geometry rendering",
+    "Lumen distance field and card representation support for global illumination",
+    "Blueprint-compatible API alongside C++ native API",
+    "Poly group system for managing multiple material sections within a single mesh buffer",
+    "Thread-safe async update system with TFuture-based completion callbacks",
+    "Network replication support",
+    "6+ years of production use across individuals, studios, and Fortune 500 companies"
+  ],
+  "publicApiSurface": [
+    "URealtimeMeshComponent",
+    "ARealtimeMeshActor",
+    "URealtimeMesh",
+    "URealtimeMeshSimple",
+    "FRealtimeMeshStreamSet",
+    "TRealtimeMeshBuilderLocal",
+    "TRealtimeMeshStreamBuilder",
+    "URealtimeMeshLocalBuilder",
+    "FRealtimeMeshSectionGroupKey",
+    "FRealtimeMeshSectionKey",
+    "FRealtimeMeshLODKey",
+    "FRealtimeMeshSectionConfig",
+    "FRealtimeMeshSectionGroupConfig",
+    "FRealtimeMeshLODConfig",
+    "FRealtimeMeshCollisionConfiguration",
+    "FRealtimeMeshSimpleGeometry",
+    "FRealtimeMeshComplexGeometry",
+    "FRealtimeMeshDistanceField",
+    "FRealtimeMeshCardRepresentation",
+    "URealtimeMeshBlueprintFunctionLibrary",
+    "URealtimeMeshBasicShapeTools",
+    "URealtimeMeshCollisionTools",
+    "URealtimeMeshSimpleGeometryFunctionLibrary"
+  ]
+}
